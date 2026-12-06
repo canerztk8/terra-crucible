@@ -1,0 +1,237 @@
+import { describe, expect, it } from 'vitest';
+import { ElementRegistry } from '../src/engine/elements/registry';
+import { SimulationEngine } from '../src/engine/sim/SimulationEngine';
+import { extractMarchingSquaresContour } from '../src/engine/sim/RigidBodyBridge';
+import { solveTwoBoneIK } from '../src/engine/tools/RigMotionEngine';
+import { WORLD_WIDTH } from '../src/engine/sim/WorldGrid';
+
+describe('Terra Crucible Simulation & Physics Suite', () => {
+  it('registers >= 125 realistic elements with intact phase/reaction targets', () => {
+    const reg = new ElementRegistry();
+    expect(reg.elements.length).toBeGreaterThanOrEqual(125);
+    expect(reg.getId('air')).toBe(0);
+    expect(reg.compiledReactions.size).toBeGreaterThanOrEqual(150);
+
+    const seenKeys = new Set<string>();
+    for (const el of reg.elements) {
+      expect(seenKeys.has(el.key)).toBe(false);
+      seenKeys.add(el.key);
+    }
+  });
+
+  it('simulates gravity, sand sinking in water, oil floating, and hydrogen rising', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const sandId = sim.registry.getId('sand');
+    const waterId = sim.registry.getId('water');
+    const oilId = sim.registry.getId('oil');
+    const h2Id = sim.registry.getId('hydrogen');
+    const stoneId = sim.registry.getId('stone');
+
+    // Stone beaker x=90..110, y=92..100
+    for (let x = 90; x <= 110; x++) sim.grid.setCell(x, 100, stoneId);
+    for (let y = 92; y <= 100; y++) {
+      sim.grid.setCell(90, y, stoneId);
+      sim.grid.setCell(110, y, stoneId);
+    }
+
+    // Water layer y=96..99, sand dropped at y=90
+    for (let y = 96; y <= 99; y++) {
+      for (let x = 91; x <= 109; x++) sim.grid.setCell(x, y, waterId);
+    }
+    sim.grid.setCell(100, 90, sandId);
+
+    // Oil dropped at y=98 inside water, hydrogen at y=85
+    sim.grid.setCell(96, 98, oilId);
+    sim.grid.setCell(102, 85, h2Id);
+
+    for (let i = 0; i < 40; i++) sim.step();
+
+    // Sand (or hydrated wet_sand) should have sunk to y=99 (resting on stone floor)
+    const wetSandId = sim.registry.getId('wet_sand');
+    let foundSandAtBottom = false;
+    for (let x = 91; x <= 109; x++) {
+      const m = sim.grid.matId[99 * WORLD_WIDTH + x];
+      if (m === sandId || m === wetSandId) foundSandAtBottom = true;
+    }
+    expect(foundSandAtBottom).toBe(true);
+
+    // Oil should have floated above y=98
+    let oilY = 999;
+    for (let y = 90; y <= 99; y++) {
+      for (let x = 91; x <= 109; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === oilId) oilY = Math.min(oilY, y);
+      }
+    }
+    expect(oilY).toBeLessThan(98);
+
+    // Hydrogen should have risen well above y=85
+    let h2MinY = 999;
+    for (let y = 0; y < 85; y++) {
+      for (let x = 90; x <= 115; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === h2Id) h2MinY = Math.min(h2MinY, y);
+      }
+    }
+    expect(h2MinY).toBeLessThan(80);
+  });
+
+  it('handles thermodynamic phase changes: freeze, boil, iron melt, sand-to-glass', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+
+    // Water freezes < 0°C and boils > 100°C
+    sim.grid.setCellByKey(50, 50, 'water', -20);
+    sim.grid.setCellByKey(60, 50, 'water', 140);
+    // Iron melts > 1538°C, sand melts > 1700°C
+    sim.grid.setCellByKey(70, 50, 'iron', 1700);
+    sim.grid.setCellByKey(80, 50, 'sand', 1850);
+
+    sim.step();
+
+    expect(sim.grid.matId[50 * WORLD_WIDTH + 50]).toBe(sim.registry.getId('ice'));
+    expect(sim.grid.matId[50 * WORLD_WIDTH + 60]).toBe(sim.registry.getId('steam'));
+    expect(sim.grid.matId[50 * WORLD_WIDTH + 70]).toBe(sim.registry.getId('molten_iron'));
+    expect(sim.grid.matId[50 * WORLD_WIDTH + 80]).toBe(sim.registry.getId('molten_glass'));
+  });
+
+  it('triggers realistic chemical reactions: sodium+water, magma+water->obsidian, HCl+limestone->CO2', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+
+    // 1. Magma + water -> obsidian + steam (contained cup)
+    for (let x = 196; x <= 204; x++) sim.grid.setCellByKey(x, 121, 'stone');
+    for (let y = 115; y <= 121; y++) {
+      sim.grid.setCellByKey(196, y, 'stone');
+      sim.grid.setCellByKey(204, y, 'stone');
+    }
+    for (let x = 197; x <= 203; x++) {
+      sim.grid.setCellByKey(x, 120, 'magma', 1320);
+      sim.grid.setCellByKey(x, 119, 'water', 20);
+    }
+
+    // 2. HCl + limestone -> CO2 + brine (contained cup)
+    for (let x = 216; x <= 224; x++) sim.grid.setCellByKey(x, 121, 'stone');
+    for (let y = 115; y <= 121; y++) {
+      sim.grid.setCellByKey(216, y, 'stone');
+      sim.grid.setCellByKey(224, y, 'stone');
+    }
+    for (let x = 217; x <= 223; x++) {
+      sim.grid.setCellByKey(x, 120, 'limestone');
+      sim.grid.setCellByKey(x, 119, 'hcl');
+    }
+
+    // 3. Sodium + water -> exothermic spike + hydrogen/fire
+    for (let x = 236; x <= 244; x++) sim.grid.setCellByKey(x, 121, 'stone');
+    for (let x = 237; x <= 243; x++) {
+      sim.grid.setCellByKey(x, 120, 'water');
+      sim.grid.setCellByKey(x, 119, 'sodium');
+    }
+
+    for (let i = 0; i < 25; i++) sim.step();
+
+    const obsId = sim.registry.getId('obsidian');
+    let hasObsidianOrSteam = false;
+    for (let y = 100; y <= 120; y++) {
+      for (let x = 195; x <= 205; x++) {
+        const m = sim.grid.matId[y * WORLD_WIDTH + x];
+        if (m === obsId || m === sim.registry.getId('steam')) hasObsidianOrSteam = true;
+      }
+    }
+    expect(hasObsidianOrSteam).toBe(true);
+
+    let hasCo2OrBrine = false;
+    for (let y = 100; y <= 121; y++) {
+      for (let x = 216; x <= 224; x++) {
+        const m = sim.grid.matId[y * WORLD_WIDTH + x];
+        if (m === sim.registry.getId('co2') || m === sim.registry.getId('brine')) hasCo2OrBrine = true;
+      }
+    }
+    expect(hasCo2OrBrine).toBe(true);
+
+    // Sodium + water must heat surrounding area significantly
+    let maxNaTemp = 20;
+    for (let y = 105; y <= 121; y++) {
+      for (let x = 235; x <= 245; x++) {
+        maxNaTemp = Math.max(maxNaTemp, sim.grid.temp[y * WORLD_WIDTH + x]);
+      }
+    }
+    expect(maxNaTemp).toBeGreaterThan(80);
+  });
+
+  it('propagates electrical charge from battery through copper wire into tungsten filament', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    sim.grid.setCellByKey(100, 100, 'battery');
+    for (let x = 101; x <= 108; x++) {
+      sim.grid.setCellByKey(x, 100, 'copper_wire');
+    }
+    sim.grid.setCellByKey(109, 100, 'tungsten_filament');
+
+    for (let i = 0; i < 16; i++) sim.step();
+
+    // Filament should have energized or heated up via Joule heating
+    const filIdx = 100 * WORLD_WIDTH + 109;
+    expect(sim.grid.temp[filIdx]).toBeGreaterThan(22);
+  });
+
+  it('spikes Eulerian PressureField on detonation and carves craters', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    for (let y = 140; y <= 160; y++) {
+      for (let x = 240; x <= 270; x++) {
+        sim.grid.setCellByKey(x, y, 'stone');
+      }
+    }
+    sim.detonate(255, 150, 8, 2200);
+    const [, , pres] = sim.pressure.sampleWindAt(255, 150);
+    expect(pres).toBeGreaterThan(5);
+    expect(sim.grid.matId[150 * WORLD_WIDTH + 255]).not.toBe(sim.registry.getId('stone'));
+  });
+
+  it('puts static settled chunks to sleep and wakes them immediately upon modification', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    sim.grid.setCellByKey(30, 30, 'stone');
+    for (let i = 0; i < 10; i++) sim.step();
+    expect(sim.grid.activeChunks).toBe(0);
+
+    sim.grid.setCellByKey(30, 29, 'sand');
+    sim.step();
+    expect(sim.grid.activeChunks).toBeGreaterThan(0);
+  });
+
+  it('extracts simplified Marching Squares hull and destroys burning rigid crate pixels', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const woodId = sim.registry.getId('pine_wood');
+    const size = 10;
+    const data = new Uint16Array(size * size).fill(woodId);
+
+    const hull = extractMarchingSquaresContour(data, size, size, 5, 5);
+    expect(hull.length).toBeGreaterThanOrEqual(4);
+
+    // Stone floor
+    for (let x = 290; x <= 320; x++) sim.grid.setCellByKey(x, 200, 'stone');
+    const crate = sim.rigidBodies.addBody('Crate', size, size, data, 305, 190, sim.registry);
+    const startCount = crate.pixelCount;
+    expect(startCount).toBe(100);
+
+    // Surround crate with intense heat/fire
+    for (let y = 185; y <= 198; y++) {
+      for (let x = 298; x <= 312; x++) {
+        sim.grid.setCellByKey(x, y, 'fire', 1100);
+      }
+    }
+    for (let i = 0; i < 35; i++) sim.step();
+
+    // Crate pixels should have caught fire and eroded
+    expect(crate.pixelCount).toBeLessThan(startCount);
+  });
+
+  it('solves 2-bone IK limbs and rasterizes Dr. Kaya pixel rig into WorldGrid', () => {
+    const ik = solveTwoBoneIK(0, 0, 5, 5, 4.5, 4.5, 1);
+    expect(Number.isFinite(ik.kneeX)).toBe(true);
+    expect(Number.isFinite(ik.kneeY)).toBe(true);
+    expect(Math.hypot(ik.footX, ik.footY)).toBeCloseTo(Math.hypot(5, 5), 2);
+
+    const sim = new SimulationEngine(new ElementRegistry());
+    for (let x = 180; x <= 230; x++) sim.grid.setCellByKey(x, 200, 'stone');
+    const kaya = sim.rigs.spawnEntity('kaya', 200, 190, true);
+    for (let i = 0; i < 10; i++) sim.step();
+
+    expect(kaya.stampedIndices.length).toBeGreaterThan(20);
+  });
+});

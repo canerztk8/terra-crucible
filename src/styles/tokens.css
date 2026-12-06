@@ -1,0 +1,32 @@
+/* Terra Crucible — Geological Scientific Workbench Design Tokens
+ * Strict adherence: matte dark basalt surfaces, machined hairline dividers,
+ * brushed brass/amber precision accents, zero purple-on-dark, zero glow-box clutter.
+ */
+
+:root {
+  --bg-void: #0d0f12;
+  --bg-basalt: #13161a;
+  --bg-panel: #191d23;
+  --bg-elevated: #21262e;
+  --bg-hover: #2a303a;
+
+  --border-hairline: #2b313a;
+  --border-strong: #3a424e;
+
+  --text-primary: #e6e9ed;
+  --text-secondary: #9ba3af;
+  --text-muted: #68717e;
+
+  --accent-brass: #d99b38;
+  --accent-brass-dim: rgba(217, 155, 56, 0.16);
+  --accent-amber: #eb7e2a;
+  --accent-cyan: #4fa8b8;
+  --accent-emerald: #5b9c64;
+  --accent-crimson: #c94e43;
+
+  --font-ui: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+}

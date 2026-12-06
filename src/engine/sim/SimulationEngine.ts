@@ -1,0 +1,536 @@
+import { ElementRegistry, defaultRegistry } from '../elements/registry';
+import { PressureField } from './PressureField';
+import { RigidBodyBridge } from './RigidBodyBridge';
+import { RigMotionEngine } from '../tools/RigMotionEngine';
+import { CHUNKS_X, CHUNKS_Y, CHUNK_SIZE, WORLD_HEIGHT, WORLD_WIDTH, WorldGrid } from './WorldGrid';
+
+export class SimulationEngine {
+  public readonly registry: ElementRegistry;
+  public readonly grid: WorldGrid;
+  public readonly pressure: PressureField;
+  public readonly rigidBodies: RigidBodyBridge;
+  public readonly rigs: RigMotionEngine;
+
+  public paused = false;
+  public speedMultiplier = 1;
+  public ambientTemp = 20.0;
+
+  private readonly fireId: number;
+  private readonly smokeId: number;
+  private readonly plasmaId: number;
+  private readonly steamId: number;
+  private readonly arcSparkId: number;
+  private readonly stoneId: number;
+  private readonly ashId: number;
+  private readonly magmaId: number;
+
+  constructor(registry: ElementRegistry = defaultRegistry) {
+    this.registry = registry;
+    this.grid = new WorldGrid(registry);
+    this.pressure = new PressureField();
+    this.rigidBodies = new RigidBodyBridge();
+    this.rigs = new RigMotionEngine();
+
+    this.fireId = registry.getId('fire');
+    this.smokeId = registry.getId('smoke');
+    this.plasmaId = registry.getId('plasma');
+    this.steamId = registry.getId('steam');
+    this.arcSparkId = registry.getId('arc_spark');
+    this.stoneId = registry.getId('stone');
+    this.ashId = registry.getId('ash');
+    this.magmaId = registry.getId('magma');
+  }
+
+  public clearAll(): void {
+    this.rigidBodies.clear(this.grid);
+    this.rigs.clear(this.grid);
+    this.pressure.clear();
+    this.grid.clear();
+  }
+
+  public detonate(cx: number, cy: number, power: number, heat = 1800): void {
+    const radius = Math.max(3, Math.round(power * 2.1));
+    const rSq = radius * radius;
+    const reg = this.registry;
+
+    this.pressure.addImpulse(cx, cy, radius * 2.2, power * 18, 0, 0);
+
+    for (let dy = -radius; dy <= radius; dy++) {
+      const y = Math.round(cy + dy);
+      if (y < 1 || y >= WORLD_HEIGHT - 1) continue;
+      for (let dx = -radius; dx <= radius; dx++) {
+        const x = Math.round(cx + dx);
+        if (x < 1 || x >= WORLD_WIDTH - 1) continue;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > rSq) continue;
+
+        const idx = y * WORLD_WIDTH + x;
+        if (this.grid.rigidMask[idx] !== 0) continue;
+
+        const dist = Math.sqrt(dSq);
+        const normDist = dist / radius;
+        const mat = this.grid.matId[idx];
+        const blastRes = reg.blastRes[mat];
+
+        // Indestructible / high-blast-resistance barrier survives outer shockwave
+        const localPower = power * (1 - normDist * 0.72);
+        if (mat !== 0 && blastRes >= 9.9) {
+          this.grid.temp[idx] = Math.min(4000, this.grid.temp[idx] + heat * 0.25);
+          continue;
+        }
+
+        if (mat === 0 || localPower > blastRes * 0.95) {
+          const rnd = this.grid.fastRand();
+          if (normDist < 0.35) {
+            this.grid.setCell(x, y, rnd < 0.45 ? this.plasmaId : this.fireId, heat);
+          } else if (normDist < 0.78) {
+            this.grid.setCell(x, y, rnd < 0.5 ? this.fireId : rnd < 0.8 ? this.smokeId : 0, heat * 0.65);
+          } else if (mat !== 0 && reg.stateCode[mat] === 0 && rnd < 0.25) {
+            // Shatter rock/sandstone/wood edge into flying powder debris
+            const debrisMat = reg.get(mat).tags.includes('rock') ? this.stoneId : this.ashId;
+            this.grid.setCell(x, y, debrisMat, heat * 0.3);
+            const len = dist || 1;
+            this.grid.vx[idx] = (dx / len) * power * 0.8;
+            this.grid.vy[idx] = (dy / len) * power * 0.8 - 1.5;
+          } else if (rnd < 0.7) {
+            this.grid.setCell(x, y, 0, heat * 0.35);
+          }
+          this.grid.markDirty(x, y);
+        } else {
+          // Chain-detonate neighboring explosives!
+          const exp = reg.explosivePower[mat];
+          this.grid.temp[idx] += heat * (1 - normDist) * 0.75;
+          if (exp > 0 && normDist < 0.85) {
+            this.grid.setCell(x, y, this.plasmaId, 2600);
+          }
+          this.grid.markDirty(x, y);
+        }
+      }
+    }
+  }
+
+  public step(): void {
+    const g = this.grid;
+    g.tickCount++;
+    const tick = g.tickCount;
+    const parity = tick & 1;
+
+    // 1. Pressure & Velocity Eulerian solver
+    this.pressure.step(g);
+
+    // 2. Destructible Rigid Bodies & Articulated Pixel Rigs
+    const pendingExplosions: Array<[number, number, number, number]> = [];
+    this.rigidBodies.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]));
+    this.rigs.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]));
+
+    // 3. Swap double-buffered chunk dirty rectangles
+    g.swapDirtyBuffers();
+
+    const reg = this.registry;
+    const matId = g.matId;
+    const temp = g.temp;
+    const life = g.life;
+    const charge = g.charge;
+    const clock = g.clock;
+    const rigidMask = g.rigidMask;
+
+    let particleCount = 0;
+
+    // 4. Cellular Automaton Pass (Bottom-to-top rows inside active dirty chunks)
+    for (let cy = CHUNKS_Y - 1; cy >= 0; cy--) {
+      for (let cx = 0; cx < CHUNKS_X; cx++) {
+        const c = cy * CHUNKS_X + cx;
+        const dMinX = g.dirtyMinX[c];
+        const dMaxX = g.dirtyMaxX[c];
+        if (dMinX > dMaxX) continue;
+
+        const dMinY = g.dirtyMinY[c];
+        const dMaxY = g.dirtyMaxY[c];
+        const xStartBase = cx * CHUNK_SIZE + dMinX;
+        const xEndBase = cx * CHUNK_SIZE + dMaxX;
+        const yStart = cy * CHUNK_SIZE + dMinY;
+        const yEnd = cy * CHUNK_SIZE + dMaxY;
+
+        for (let y = yEnd; y >= yStart; y--) {
+          const leftToRight = ((y + tick) & 1) === 0;
+          const rowOffset = y * WORLD_WIDTH;
+
+          for (let stepX = 0; stepX <= xEndBase - xStartBase; stepX++) {
+            const x = leftToRight ? xStartBase + stepX : xEndBase - stepX;
+            const idx = rowOffset + x;
+            const m = matId[idx];
+            if (m === 0) continue;
+
+            particleCount++;
+            if (rigidMask[idx] !== 0) continue;
+            if (clock[idx] === parity) continue;
+            clock[idx] = parity;
+
+            // A. Lifetime decay (fire, smoke, plasma, wet_concrete curing, sparks)
+            const decay = reg.lifeDecay[m];
+            if (decay > 0) {
+              if (life[idx] <= 1) {
+                const nextId = reg.decayInto[m];
+                g.setCell(x, y, nextId, nextId === 0 ? this.ambientTemp : temp[idx]);
+                continue;
+              } else {
+                life[idx]--;
+                g.markDirty(x, y);
+              }
+            }
+
+            // B. Thermal conduction (4-neighbor Fourier diffusion + ambient relaxation)
+            let curT = temp[idx];
+            const kSelf = reg.thermalCond[m];
+            const cSelf = reg.specificHeat[m];
+            let heatFlux = 0;
+
+            if (x > 0) {
+              const ni = idx - 1;
+              const nm = matId[ni];
+              const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
+              const dT = (temp[ni] - curT) * k * 0.22;
+              heatFlux += dT;
+              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
+              if (Math.abs(dT) > 0.25) g.markDirty(x - 1, y);
+            }
+            if (x < WORLD_WIDTH - 1) {
+              const ni = idx + 1;
+              const nm = matId[ni];
+              const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
+              const dT = (temp[ni] - curT) * k * 0.22;
+              heatFlux += dT;
+              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
+              if (Math.abs(dT) > 0.25) g.markDirty(x + 1, y);
+            }
+            if (y > 0) {
+              const ni = idx - WORLD_WIDTH;
+              const nm = matId[ni];
+              const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
+              const dT = (temp[ni] - curT) * k * 0.22;
+              heatFlux += dT;
+              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
+              if (Math.abs(dT) > 0.25) g.markDirty(x, y - 1);
+            }
+            if (y < WORLD_HEIGHT - 1) {
+              const ni = idx + WORLD_WIDTH;
+              const nm = matId[ni];
+              const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
+              const dT = (temp[ni] - curT) * k * 0.22;
+              heatFlux += dT;
+              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
+              if (Math.abs(dT) > 0.25) g.markDirty(x, y + 1);
+            }
+
+            curT += heatFlux / Math.max(0.2, cSelf);
+            // Gentle radiative cooling / warming toward ambient (geothermal maintenance for deep magma)
+            if (m === this.magmaId && y >= WORLD_HEIGHT - 44 && curT > 960) {
+              curT += (1380 - curT) * 0.025;
+              g.markDirty(x, y);
+            } else if (Math.abs(curT - this.ambientTemp) > 1) {
+              curT += (this.ambientTemp - curT) * 0.0018;
+              if (Math.abs(curT - this.ambientTemp) > 8) g.markDirty(x, y);
+            }
+            temp[idx] = curT;
+
+            // C. Electricity propagation & Joule heating (Powder Toy spark model)
+            if (reg.isPowerSource[m]) {
+              charge[idx] = 255;
+              g.markDirty(x, y);
+            }
+            const curCharge = charge[idx];
+            if (curCharge >= 128) {
+              // Active electrical pulse! Propagate to ready conductive neighbors
+              const res = reg.elecRes[m];
+              if (res > 0.1) {
+                curT += res * 22.0;
+                temp[idx] = curT;
+              }
+              // Peltier cooling when energized
+              if (reg.get(m).tags.includes('cooler')) {
+                curT = Math.max(-65, curT - 12);
+                temp[idx] = curT;
+              }
+              // Spark igniter arc emission
+              if (reg.get(m).tags.includes('igniter') && y > 0 && matId[idx - WORLD_WIDTH] === 0 && g.fastRand() < 0.25) {
+                g.setCell(x, y - 1, this.arcSparkId, 2400);
+              }
+
+              const spreadCharge = (nx: number, ny: number) => {
+                if (nx < 0 || nx >= WORLD_WIDTH || ny < 0 || ny >= WORLD_HEIGHT) return;
+                const ni = ny * WORLD_WIDTH + nx;
+                const nm = matId[ni];
+                if (nm === 0 || reg.elecCond[nm] <= 0.08) return;
+                if (reg.isGround[nm]) {
+                  charge[ni] = 0;
+                  return;
+                }
+                const semi = reg.semiCode[nm];
+                if (semi === 3 && temp[ni] < 80) return;  // NTC conducts only when hot
+                if (semi === 4 && temp[ni] > 100) return; // PTC cuts off when hot
+                if (charge[ni] === 0 && g.fastRand() < reg.elecCond[nm]) {
+                  charge[ni] = 248;
+                  g.markDirty(nx, ny);
+                }
+              };
+
+              spreadCharge(x - 1, y);
+              spreadCharge(x + 1, y);
+              spreadCharge(x, y - 1);
+              spreadCharge(x, y + 1);
+              // Diagonal wire support
+              spreadCharge(x - 1, y - 1);
+              spreadCharge(x + 1, y - 1);
+              spreadCharge(x - 1, y + 1);
+              spreadCharge(x + 1, y + 1);
+
+              charge[idx] = reg.isPowerSource[m] ? 255 : 120;
+              g.markDirty(x, y);
+            } else if (curCharge > 0) {
+              // Refractory cooldown ticks down 120 -> 0
+              charge[idx] = Math.max(0, curCharge - 24);
+              g.markDirty(x, y);
+            }
+
+            // D. Explosions, Auto-Ignition, Phase Changes
+            const expPower = reg.explosivePower[m];
+            if (expPower > 0 && curT >= reg.explosiveTemp[m]) {
+              pendingExplosions.push([x, y, expPower, Math.max(1800, reg.burnTemp[m] || 2200)]);
+              continue;
+            }
+
+            if (reg.flammability[m] > 0 && curT >= reg.autoIgnite[m]) {
+              temp[idx] = Math.max(curT, reg.burnTemp[m]);
+              if (g.fastRand() < Math.max(0.015, reg.burnRate[m])) {
+                const nextMat = reg.burnInto[m];
+                g.setCell(x, y, nextMat, reg.burnTemp[m]);
+                if (y > 0 && matId[idx - WORLD_WIDTH] === 0 && reg.burnGas[m] > 0 && g.fastRand() < 0.65) {
+                  g.setCell(x, y - 1, reg.burnGas[m], reg.burnTemp[m] * 0.7);
+                }
+                continue;
+              }
+              g.markDirty(x, y);
+            }
+
+            if (curT >= reg.meltPoint[m] && reg.meltInto[m] !== -1) {
+              g.setCell(x, y, reg.meltInto[m], curT);
+              continue;
+            }
+            if (curT <= reg.freezePoint[m] && reg.freezeInto[m] !== -1) {
+              g.setCell(x, y, reg.freezeInto[m], curT);
+              continue;
+            }
+            if (curT >= reg.boilPoint[m] && reg.boilInto[m] !== -1) {
+              const target = reg.boilInto[m];
+              g.setCell(x, y, target, curT);
+              if (target === reg.getId('sand') || target === reg.getId('dirt') || target === reg.getId('oak_wood') || target === reg.getId('cloth')) {
+                if (y > 0 && matId[idx - WORLD_WIDTH] === 0) {
+                  g.setCell(x, y - 1, this.steamId, 110);
+                }
+              }
+              continue;
+            }
+            if (curT <= reg.condensePoint[m] && reg.condenseInto[m] !== -1) {
+              g.setCell(x, y, reg.condenseInto[m], curT);
+              continue;
+            }
+
+            // E. O(1) Compiled Chemical & Environmental Reactions
+            let reacted = false;
+            const nOffsets: Array<[number, number]> = [
+              [x, y + 1],
+              [x + (g.fastRand() < 0.5 ? 1 : -1), y],
+              [x, y - 1],
+            ];
+            for (const [nx, ny] of nOffsets) {
+              if (nx < 0 || nx >= WORLD_WIDTH || ny < 0 || ny >= WORLD_HEIGHT) continue;
+              const ni = ny * WORLD_WIDTH + nx;
+              if (rigidMask[ni] !== 0) continue;
+              const nm = matId[ni];
+
+              // Thermal boost from burning/molten neighbor to ignitable fuel
+              if (nm !== 0 && reg.isIgnitingSource[nm] && reg.flammability[m] > 0 && g.fastRand() < reg.flammability[m] * 0.25) {
+                temp[idx] = Math.max(temp[idx], reg.autoIgnite[m] + 40);
+                g.markDirty(x, y);
+              }
+
+              const rule = reg.compiledReactions.get((m << 16) | nm);
+              if (!rule) continue;
+              if (curT < rule.tempMin || curT > rule.tempMax) continue;
+              if (rule.requiresCharge && charge[idx] < 128 && charge[ni] < 128) continue;
+              if (g.fastRand() > rule.chance) continue;
+
+              if (rule.explodePower > 0) {
+                pendingExplosions.push([x, y, rule.explodePower, Math.max(1800, curT + rule.heatDelta)]);
+                reacted = true;
+                break;
+              }
+              const nextT = Math.max(-250, Math.min(5000, curT + rule.heatDelta));
+              if (rule.outA !== -1) g.setCell(x, y, rule.outA, nextT);
+              else {
+                temp[idx] = nextT;
+                g.markDirty(x, y);
+              }
+              if (rule.outB !== -1) g.setCell(nx, ny, rule.outB, nextT);
+              else {
+                temp[ni] = nextT;
+                g.markDirty(nx, ny);
+              }
+              if (rule.pressureDelta !== 0) {
+                this.pressure.addImpulse(x, y, 8, rule.pressureDelta);
+              }
+              reacted = true;
+              break;
+            }
+            if (reacted) continue;
+
+            // F. Physical State Kinematics (Powder, Liquid, Gas/Plasma + Pressure Wind)
+            const state = reg.stateCode[m];
+            if (state === 0) continue; // solid
+
+            const selfDensity = reg.density[m];
+
+            if (state === 1) {
+              // POWDER: ballistic velocity or gravity fall + angle-of-repose slide
+              const [wx, wy] = this.pressure.sampleWindAt(x, y);
+              if (Math.abs(wx) > 2.2 || wy < -2.2) {
+                g.vx[idx] += wx * 0.15;
+                g.vy[idx] += wy * 0.15;
+              }
+
+              // Downward move (or sink through lower-density liquids/gases)
+              if (y < WORLD_HEIGHT - 1) {
+                const belowIdx = idx + WORLD_WIDTH;
+                if (rigidMask[belowIdx] === 0) {
+                  const bm = matId[belowIdx];
+                  const bState = reg.stateCode[bm];
+                  if (bm === 0 || (bState >= 2 && selfDensity > reg.density[bm])) {
+                    g.swapCells(idx, x, y, belowIdx, x, y + 1);
+                    continue;
+                  }
+                }
+                // Diagonal slide governed by repose & viscosity
+                if (g.fastRand() > reg.repose[m] * 0.35) {
+                  const dir = g.fastRand() < 0.5 ? 1 : -1;
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    const dx = attempt === 0 ? dir : -dir;
+                    const nx = x + dx;
+                    if (nx < 0 || nx >= WORLD_WIDTH) continue;
+                    const diagIdx = idx + WORLD_WIDTH + dx;
+                    if (rigidMask[diagIdx] !== 0) continue;
+                    const dm = matId[diagIdx];
+                    const dState = reg.stateCode[dm];
+                    if (dm === 0 || (dState >= 2 && selfDensity > reg.density[dm])) {
+                      g.swapCells(idx, x, y, diagIdx, nx, y + 1);
+                      break;
+                    }
+                  }
+                }
+              }
+            } else if (state === 2) {
+              // LIQUID: fall, sink through lighter fluids, or disperse sideways up to dispersion
+              if (g.fastRand() < reg.viscosity[m] * 0.65) {
+                g.markDirty(x, y);
+                continue;
+              }
+              if (y < WORLD_HEIGHT - 1) {
+                const belowIdx = idx + WORLD_WIDTH;
+                if (rigidMask[belowIdx] === 0) {
+                  const bm = matId[belowIdx];
+                  const bState = reg.stateCode[bm];
+                  if (bm === 0 || (bState >= 2 && selfDensity > reg.density[bm] + 10)) {
+                    g.swapCells(idx, x, y, belowIdx, x, y + 1);
+                    continue;
+                  }
+                }
+                const dir = g.fastRand() < 0.5 ? 1 : -1;
+                let moved = false;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  const dx = attempt === 0 ? dir : -dir;
+                  const nx = x + dx;
+                  if (nx < 0 || nx >= WORLD_WIDTH) continue;
+                  const diagIdx = idx + WORLD_WIDTH + dx;
+                  if (rigidMask[diagIdx] !== 0) continue;
+                  const dm = matId[diagIdx];
+                  if (dm === 0 || (reg.stateCode[dm] >= 2 && selfDensity > reg.density[dm] + 10)) {
+                    g.swapCells(idx, x, y, diagIdx, nx, y + 1);
+                    moved = true;
+                    break;
+                  }
+                }
+                if (moved) continue;
+              }
+              // Horizontal dispersion along flat surface
+              const disp = Math.max(1, reg.dispersion[m]);
+              const dir = g.fastRand() < 0.5 ? 1 : -1;
+              let bestX = x;
+              for (let s = 1; s <= disp; s++) {
+                const nx = x + dir * s;
+                if (nx < 0 || nx >= WORLD_WIDTH) break;
+                const si = rowOffset + nx;
+                if (rigidMask[si] !== 0) break;
+                const sm = matId[si];
+                if (sm === 0 || (reg.stateCode[sm] >= 2 && selfDensity > reg.density[sm] + 15)) {
+                  bestX = nx;
+                } else {
+                  break;
+                }
+              }
+              if (bestX !== x) {
+                g.swapCells(idx, x, y, rowOffset + bestX, bestX, y);
+              }
+            } else {
+              // GAS / PLASMA: buoyancy relative to Air (1.225 kg/m^3) + PressureField wind!
+              const [wx, wy] = this.pressure.sampleWindAt(x, y);
+              const buoyantRise = selfDensity < 1.225 || curT > 95;
+              const targetDy = wy < -0.5 ? -1 : wy > 0.5 ? 1 : buoyantRise ? -1 : 1;
+              const targetDx =
+                Math.abs(wx) > 0.35
+                  ? wx > 0
+                    ? 1
+                    : -1
+                  : g.fastRand() < 0.5
+                    ? 1
+                    : -1;
+
+              let nx = x;
+              let ny = y + targetDy;
+              if (g.fastRand() < 0.55) nx += targetDx;
+
+              if (nx >= 0 && nx < WORLD_WIDTH && ny >= 0 && ny < WORLD_HEIGHT) {
+                const ni = ny * WORLD_WIDTH + nx;
+                if (rigidMask[ni] === 0) {
+                  const nm = matId[ni];
+                  if (
+                    nm === 0 ||
+                    (reg.stateCode[nm] >= 3 &&
+                      ((targetDy < 0 && selfDensity < reg.density[nm]) ||
+                        (targetDy > 0 && selfDensity > reg.density[nm])))
+                  ) {
+                    g.swapCells(idx, x, y, ni, nx, ny);
+                    continue;
+                  }
+                }
+              }
+              // Sideways diffusion
+              const sx = x + targetDx;
+              if (sx >= 0 && sx < WORLD_WIDTH) {
+                const si = rowOffset + sx;
+                if (rigidMask[si] === 0 && matId[si] === 0) {
+                  g.swapCells(idx, x, y, si, sx, y);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Execute deferred explosions cleanly outside row scan
+    for (const [ex, ey, ep, eh] of pendingExplosions) {
+      this.detonate(ex, ey, ep, eh);
+    }
+
+    g.activeParticles = particleCount;
+  }
+}

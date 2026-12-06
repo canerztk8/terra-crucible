@@ -1,0 +1,160 @@
+export const LIGHTING_COMPOSITE_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uAlbedoTex;
+uniform sampler2D uEmissionTex;
+uniform sampler2D uMetaTex;
+uniform sampler2D uDistTex;
+uniform sampler2D uGiTex;
+uniform sampler2D uBloomTex;
+uniform sampler2D uPressureTex;
+
+uniform vec2 uResolution;
+uniform int uViewMode; // 0:lit, 1:gi, 2:sdf, 3:thermal, 4:pressure, 5:electric, 6:unlit
+uniform float uPackScale;
+uniform float uAmbientFloor;
+uniform float uNormalStrength;
+uniform float uBloomIntensity;
+uniform float uExposure;
+uniform float uSunAngle;
+uniform float uSkyIntensity;
+
+vec3 acesTonemap(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 thermalRamp(float normT) {
+  // FLIR scientific ironbow: -200C (0.0) -> 20C (0.08) -> 400C (0.22) -> 1500C (0.63) -> 2500C (1.0)
+  float t = clamp(normT, 0.0, 1.0);
+  if (t < 0.08) return mix(vec3(0.06, 0.14, 0.45), vec3(0.14, 0.16, 0.24), t / 0.08);
+  if (t < 0.22) return mix(vec3(0.14, 0.16, 0.24), vec3(0.62, 0.15, 0.42), (t - 0.08) / 0.14);
+  if (t < 0.48) return mix(vec3(0.62, 0.15, 0.42), vec3(0.95, 0.48, 0.10), (t - 0.22) / 0.26);
+  return mix(vec3(0.95, 0.48, 0.10), vec3(1.0, 0.98, 0.85), (t - 0.48) / 0.52);
+}
+
+float decodeDist(vec2 uv) {
+  vec4 d = texture(uDistTex, uv);
+  int hi = int(round(d.r * 255.0));
+  int lo = int(round(d.g * 255.0));
+  return float((hi << 8) | lo) / 65535.0;
+}
+
+void main() {
+  vec2 invRes = 1.0 / uResolution;
+  vec4 alb = texture(uAlbedoTex, vUv);
+  vec4 em = texture(uEmissionTex, vUv);
+  vec4 meta = texture(uMetaTex, vUv);
+  vec4 distData = texture(uDistTex, vUv);
+  vec3 gi = texture(uGiTex, vUv).rgb / uPackScale;
+  vec3 bloom = texture(uBloomTex, vUv).rgb * 4.0;
+
+  // Diagnostic View Modes
+  if (uViewMode == 6) {
+    // Unlit flat pixel albedo
+    vec3 bg = vec3(0.09, 0.11, 0.14);
+    fragColor = vec4(mix(bg, alb.rgb, clamp(alb.a * 1.4, 0.0, 1.0)), 1.0);
+    return;
+  }
+  if (uViewMode == 2) {
+    // JFA Signed Distance Field
+    float d = decodeDist(vUv) * 8.0;
+    vec3 col = mix(vec3(0.08, 0.10, 0.12), vec3(0.85, 0.62, 0.24), clamp(d, 0.0, 1.0));
+    if (alb.a >= 0.85) col = vec3(0.18, 0.24, 0.28) + distData.b * 0.25;
+    fragColor = vec4(col, 1.0);
+    return;
+  }
+  if (uViewMode == 1) {
+    // Radiance Cascades GI Only
+    vec3 hdr = gi + em.rgb * 4.0;
+    fragColor = vec4(pow(acesTonemap(hdr * uExposure), vec3(1.0 / 2.2)), 1.0);
+    return;
+  }
+  if (uViewMode == 3) {
+    // FLIR Thermal Infrared Camera
+    vec3 therm = thermalRamp(meta.b);
+    float contour = (alb.a >= 0.85) ? 1.0 : 0.72;
+    fragColor = vec4(therm * contour, 1.0);
+    return;
+  }
+  if (uViewMode == 4) {
+    // Eulerian Pressure & Wind Velocity Field
+    vec4 p = texture(uPressureTex, vUv);
+    float pres = (p.b - 0.5) * 2.0;
+    vec3 presCol = pres >= 0.0 ? vec3(0.95, 0.42, 0.18) * pres : vec3(0.18, 0.62, 0.95) * (-pres);
+    vec3 velCol = vec3(abs(p.r - 0.5) * 1.4, abs(p.g - 0.5) * 1.4, 0.1);
+    vec3 base = mix(vec3(0.07, 0.08, 0.10), alb.rgb * 0.45, alb.a);
+    fragColor = vec4(base + presCol + velCol, 1.0);
+    return;
+  }
+  if (uViewMode == 5) {
+    // Electrical Charge & Current Network
+    float chg = meta.a;
+    vec3 base = alb.rgb * (0.28 + 0.35 * meta.r);
+    vec3 spark = mix(vec3(0.0), vec3(0.45, 0.92, 1.0) * 1.8, chg);
+    fragColor = vec4(base + spark + em.rgb * 0.6, 1.0);
+    return;
+  }
+
+  // === VIEW MODE 0: FULL REALISTIC LIT COMPOSITE ===
+  // 1. Atmospheric Sky & Subterranean Cavern Backdrop for empty Air
+  float sunElev = sin(uSunAngle);
+  float dayFac = smoothstep(-0.1, 0.3, sunElev);
+  float goldenFac = smoothstep(0.55, 0.05, sunElev) * smoothstep(-0.2, 0.08, sunElev);
+  vec3 dayTop = mix(vec3(0.06, 0.09, 0.15), mix(vec3(0.26, 0.44, 0.72), vec3(0.28, 0.36, 0.52), goldenFac), dayFac);
+  vec3 dayBot = mix(vec3(0.10, 0.13, 0.19), mix(vec3(0.62, 0.72, 0.80), vec3(0.86, 0.56, 0.32), goldenFac), dayFac);
+  vec3 skyGrad = mix(dayBot, dayTop, clamp((vUv.y - 0.35) * 1.6, 0.0, 1.0)) * (0.18 + 0.82 * uSkyIntensity);
+
+  // Enclosed caverns (low GI + below mid-horizon) settle naturally into dark atmospheric slate
+  float giLuma = dot(gi, vec3(0.299, 0.587, 0.114));
+  float airLightMask = clamp(giLuma * 0.85, 0.04, 1.0);
+  vec3 airBackground = mix(vec3(0.035, 0.042, 0.055), skyGrad * 0.65, smoothstep(0.32, 0.65, vUv.y)) * airLightMask + gi * 0.24;
+
+  if (alb.a < 0.02) {
+    vec3 finalAir = airBackground + bloom * uBloomIntensity + em.rgb * 4.0;
+    fragColor = vec4(pow(acesTonemap(finalAir * uExposure), vec3(1.0 / 2.2)), 1.0);
+    return;
+  }
+
+  // 2. Compute 2.5D Pixel Surface Normal from Alpha + Terrain Edges
+  float aL = texture(uAlbedoTex, vUv - vec2(invRes.x, 0.0)).a;
+  float aR = texture(uAlbedoTex, vUv + vec2(invRes.x, 0.0)).a;
+  float aD = texture(uAlbedoTex, vUv - vec2(0.0, invRes.y)).a;
+  float aU = texture(uAlbedoTex, vUv + vec2(0.0, invRes.y)).a;
+  vec3 normal = normalize(vec3((aL - aR) * uNormalStrength, (aD - aU) * uNormalStrength, 1.0));
+
+  vec3 lightDir = normalize(vec3(cos(uSunAngle), sin(uSunAngle), 0.55));
+  float ndotl = max(0.25, dot(normal, lightDir) * 0.65 + 0.55);
+
+  // Rim highlight on sunlit surface ledges + interior rock stratum AO
+  float rimFactor = (alb.a >= 0.85) ? (0.42 + 0.58 * distData.b) : 1.0;
+
+  // Metallic / wet specular reflection
+  vec3 halfVec = normalize(lightDir + vec3(0.0, 0.0, 1.0));
+  float shininess = mix(6.0, 48.0, 1.0 - meta.g);
+  float spec = pow(max(0.0, dot(normal, halfVec)), shininess) * (meta.r * 0.55 + (1.0 - meta.g) * 0.15);
+
+  vec3 linearAlb = pow(alb.rgb, vec3(2.2));
+  vec3 effectiveLight = max(vec3(uAmbientFloor), gi * ndotl * rimFactor);
+
+  vec3 litSurface;
+  if (alb.a < 0.85) {
+    // Translucent water, acid, glass, mist: blends refracted backdrop with tinted GI
+    vec3 refracted = airBackground * (1.0 - alb.a * 0.65);
+    litSurface = refracted + linearAlb * effectiveLight * (0.65 + 0.5 * alb.a) + gi * spec;
+  } else {
+    litSurface = linearAlb * effectiveLight + (gi * 0.65) * spec * mix(vec3(1.0), linearAlb, meta.r);
+  }
+
+  vec3 hdr = litSurface + em.rgb * 4.0 + bloom * uBloomIntensity;
+  vec3 mapped = acesTonemap(hdr * uExposure);
+  fragColor = vec4(pow(mapped, vec3(1.0 / 2.2)), 1.0);
+}
+`;
