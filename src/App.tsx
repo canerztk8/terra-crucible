@@ -37,6 +37,7 @@ export const App: React.FC = () => {
   const [forgeInitialRef, setForgeInitialRef] = useState<string | null>(null);
   const [refOverlayUrl, setRefOverlayUrl] = useState<string | null>(null);
   const [refOverlayOpacity, setRefOverlayOpacity] = useState(0);
+  const [controlKaya, setControlKaya] = useState(false);
 
   const [telemetry, setTelemetry] = useState<TelemetryData>({
     x: 0,
@@ -57,17 +58,25 @@ export const App: React.FC = () => {
   // Load default Alpine Watershed & Hydro Lab diorama on boot
   useEffect(() => {
     const meta = loadPreset(sim, 'alpine_dam');
+    setControlKaya(false);
     setLighting((prev) => ({
       ...prev,
       sunAngle: meta.sunAngle,
       skyIntensity: meta.skyIntensity,
       ambientFloor: meta.ambientFloor,
+      bounceStrength: meta.bounceStrength ?? prev.bounceStrength,
+      bloomIntensity: meta.bloomIntensity ?? prev.bloomIntensity,
     }));
   }, [sim]);
 
-  // Global keyboard shortcuts (Space = pause, [ / ] = brush size, / or E = search)
+  // Keep solar_cell irradiance linked to Radiance Cascades skyIntensity
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    sim.sunlightFactor = lighting.skyIntensity;
+  }, [sim, lighting.skyIntensity]);
+
+  // Global keyboard shortcuts + playable Dr. Kaya controls (WASD/Arrows + F spray)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
@@ -81,20 +90,63 @@ export const App: React.FC = () => {
       } else if (e.key === '/' || e.key === 'e' || e.key === 'E') {
         e.preventDefault();
         searchRef.current?.focus();
+      } else if (controlKaya) {
+        const k = e.key.toLowerCase();
+        if (k === 'a' || e.key === 'ArrowLeft') sim.rigs.controls.left = true;
+        else if (k === 'd' || e.key === 'ArrowRight') sim.rigs.controls.right = true;
+        else if (k === 'w' || e.key === 'ArrowUp') sim.rigs.controls.jump = true;
+        else if (k === 'f') sim.rigs.sprayMaterialAtAim(sim.grid, selectedId);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+    const onKeyUp = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (k === 'a' || e.key === 'ArrowLeft') sim.rigs.controls.left = false;
+      else if (k === 'd' || e.key === 'ArrowRight') sim.rigs.controls.right = false;
+      else if (k === 'w' || e.key === 'ArrowUp') sim.rigs.controls.jump = false;
+    };
+    const onShiftSpray = (e: PointerEvent) => {
+      if (controlKaya && e.shiftKey && e.target instanceof HTMLCanvasElement) {
+        sim.rigs.sprayMaterialAtAim(sim.grid, selectedId, 6);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointerdown', onShiftSpray);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointerdown', onShiftSpray);
+    };
+  }, [controlKaya, sim, selectedId]);
+
+  const handleToggleControlKaya = () => {
+    const next = !controlKaya;
+    setControlKaya(next);
+    let kaya = sim.rigs.entities.find((ent) => ent.archetype === 'kaya');
+    if (!kaya && next) {
+      kaya = sim.rigs.spawnEntity('kaya', 72, 136, false);
+    }
+    if (kaya) {
+      kaya.autonomous = !next;
+    }
+    if (!next) {
+      sim.rigs.controls.left = false;
+      sim.rigs.controls.right = false;
+      sim.rigs.controls.jump = false;
+    }
+  };
 
   const handleSelectPreset = (id: PresetId) => {
     setPresetId(id);
+    setControlKaya(false);
     const meta = loadPreset(sim, id);
     setLighting((prev) => ({
       ...prev,
       sunAngle: meta.sunAngle,
       skyIntensity: meta.skyIntensity,
       ambientFloor: meta.ambientFloor,
+      bounceStrength: meta.bounceStrength ?? prev.bounceStrength,
+      bloomIntensity: meta.bloomIntensity ?? prev.bloomIntensity,
     }));
   };
 
@@ -118,8 +170,13 @@ export const App: React.FC = () => {
         presetId={presetId}
         onPresetChange={handleSelectPreset}
         onResetPreset={() => handleSelectPreset(presetId)}
-        onClearWorld={() => sim.clearAll()}
+        onClearWorld={() => {
+          setControlKaya(false);
+          sim.clearAll();
+        }}
         onOpenGallery={() => setGalleryOpen(true)}
+        controlKaya={controlKaya}
+        onToggleControlKaya={handleToggleControlKaya}
       />
 
       <main className="tc-workspace">
@@ -157,6 +214,7 @@ export const App: React.FC = () => {
               speed={speed}
               viewMode={viewMode}
               lighting={lighting}
+              controlKaya={controlKaya}
               refOverlayUrl={refOverlayUrl}
               refOverlayOpacity={refOverlayOpacity}
               onTelemetry={setTelemetry}

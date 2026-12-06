@@ -17,6 +17,7 @@ interface SandboxViewportProps {
   speed: number;
   viewMode: ViewMode;
   lighting: LightingSettings;
+  controlKaya?: boolean;
   refOverlayUrl: string | null;
   refOverlayOpacity: number;
   onTelemetry: (data: TelemetryData) => void;
@@ -35,6 +36,7 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   speed,
   viewMode,
   lighting,
+  controlKaya = false,
   refOverlayUrl,
   refOverlayOpacity,
   onTelemetry,
@@ -99,6 +101,9 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  const controlKayaRef = useRef(controlKaya);
+  controlKayaRef.current = controlKaya;
+
   // Initialize WebGL2 Renderer & run simulation/render RAF loop
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -134,6 +139,12 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
 
       // Apply continuous held-pointer brushes (heat, cool, wind)
       const ptr = pointerRef.current;
+      if (controlKayaRef.current && ptr.x >= 0 && ptr.y >= 0) {
+        const k = sim.rigs.entities.find((ent) => ent.archetype === 'kaya' && !ent.autonomous);
+        if (k) {
+          sim.rigs.controls.aimAngle = Math.atan2(ptr.y - (k.y - 12), ptr.x - k.x);
+        }
+      }
       if (ptr.down && ptr.x >= 0 && ptr.y >= 0) {
         if (ptr.button === 2 || s.tool === 'erase') {
           sim.grid.paintLine(ptr.lastX, ptr.lastY, ptr.x, ptr.y, s.brushSize, 0, s.brushShape, true);

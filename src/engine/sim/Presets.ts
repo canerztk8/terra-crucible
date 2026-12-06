@@ -15,16 +15,20 @@ export interface PresetMeta {
   sunAngle: number;
   skyIntensity: number;
   ambientFloor: number;
+  bounceStrength?: number;
+  bloomIntensity?: number;
 }
 
 export const PRESET_LIST: PresetMeta[] = [
   {
     id: 'alpine_dam',
     name: 'Alpine Watershed & Hydro Lab',
-    subtitle: 'Sunlit granite dam, pine forest, wooden rigid crates, and basalt magma cavern below',
-    sunAngle: 0.72,
-    skyIntensity: 0.92,
-    ambientFloor: 0.055,
+    subtitle: 'Sunlit concrete dam, spillway turbine, minecart tunnel, and magma cavern below',
+    sunAngle: 0.36,
+    skyIntensity: 1.05,
+    ambientFloor: 0.045,
+    bounceStrength: 0.52,
+    bloomIntensity: 0.55,
   },
   {
     id: 'geothermal_caldera',
@@ -164,6 +168,33 @@ function spawnOakCrate(sim: SimulationEngine, x: number, y: number, size = 14): 
   sim.rigidBodies.addBody('Oak Supply Crate', size, size, data, x, y, sim.registry);
 }
 
+function spawnMinecart(sim: SimulationEngine, x: number, y: number): void {
+  const w = 16;
+  const h = 10;
+  const ironId = sim.registry.getId('iron');
+  const steelId = sim.registry.getId('steel');
+  const woodId = sim.registry.getId('oak_wood');
+  const coalId = sim.registry.getId('coal');
+  const data = new Uint16Array(w * h);
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      // Hopper walls & riveted body
+      if (py >= 2 && py <= 6) {
+        if (px === 0 || px === w - 1 || py === 6 || px === 1 || px === w - 2) {
+          data[py * w + px] = px === 0 || px === w - 1 ? woodId : ironId;
+        } else if (py >= 3 && py <= 5 && px >= 3 && px <= w - 4) {
+          data[py * w + px] = py === 3 ? coalId : ironId;
+        }
+      } else if (py === 1 && px >= 4 && px <= w - 5) {
+        data[py * w + px] = coalId;
+      } else if (py >= 7 && ((px >= 2 && px <= 4) || (px >= w - 5 && px <= w - 3))) {
+        data[py * w + px] = py === 8 && (px === 3 || px === w - 4) ? steelId : ironId;
+      }
+    }
+  }
+  sim.rigidBodies.addBody('Iron Minecart', w, h, data, x, y, sim.registry);
+}
+
 function spawnPropaneCanister(sim: SimulationEngine, x: number, y: number): void {
   const w = 9;
   const h = 14;
@@ -207,7 +238,7 @@ export function loadPreset(sim: SimulationEngine, id: PresetId): PresetMeta {
         let mat = 'granite';
         if (depth < 4 && x < 240) mat = 'soil';
         else if (depth < 14 && x > 120 && x < 250) mat = 'sand';
-        else if (y > 205) mat = 'basalt';
+        else if (y > 200 + Math.round((n - 0.5) * 20)) mat = 'basalt';
         else if (depth > 18 && n > 0.55) mat = 'stone';
         sim.grid.setCellByKey(x, y, mat);
       }
@@ -226,9 +257,11 @@ export function loadPreset(sim: SimulationEngine, id: PresetId): PresetMeta {
     // Connect caverns with low tunnel
     fillRect(sim, 210, 252, 330, 272, 'air');
 
-    // Molten magma pool inside left basalt cavern + warm geothermal crust + surface fire wisps
+    // Molten magma pool inside left basalt cavern + active geothermal magma_vent veins
     fillCircle(sim, 146, 274, 24, 'magma', 1420);
     fillRect(sim, 118, 274, 178, 294, 'magma', 1420);
+    fillRect(sim, 138, 294, 152, 298, 'magma_vent', 1450);
+    fillRect(sim, 168, 290, 174, 294, 'magma_vent', 1450);
     for (let x = 114; x <= 182; x++) {
       for (let y = 264; y <= 298; y++) {
         const m = sim.grid.matId[y * WORLD_WIDTH + x];
@@ -237,18 +270,31 @@ export function loadPreset(sim: SimulationEngine, id: PresetId): PresetMeta {
     }
     fillRect(sim, 134, 266, 160, 270, 'fire', 1100);
 
-    // Timber framing + glowing tungsten work lamp powered by battery in right bunker!
+    // Timber bunker framing + battery + hanging lamp_copper + tungsten filament
     fillRect(sim, 342, 218, 345, 282, 'oak_wood');
     fillRect(sim, 425, 218, 428, 282, 'oak_wood');
     fillRect(sim, 340, 215, 430, 218, 'oak_wood');
-    fillRect(sim, 382, 218, 385, 224, 'copper_wire');
-    fillRect(sim, 381, 225, 386, 228, 'tungsten_filament');
+    fillRect(sim, 382, 218, 385, 223, 'copper_wire');
+    fillRect(sim, 380, 224, 387, 227, 'lamp_copper');
+    fillRect(sim, 381, 227, 386, 229, 'tungsten_filament');
     fillRect(sim, 368, 212, 376, 215, 'battery');
     fillRect(sim, 376, 214, 385, 217, 'copper_wire');
 
-    // 3. Concrete Hydro Dam + Spillway + Upper Water Reservoir & River Pool
+    // 3. Concrete Hydro Dam + Alpine Spring Source + Spillway Turbine + Crest Solar Beacon
     fillRect(sim, 248, 102, 276, 182, 'concrete');
     fillRect(sim, 262, 182, 286, 198, 'concrete');
+    // Continuous alpine spring feeding upper reservoir & overflow drain at lower river lip
+    fillRect(sim, 494, 102, 502, 105, 'water_source');
+    fillRect(sim, 135, 151, 137, 154, 'drain_grate');
+    // Spillway hydro turbine wired into dam crest cyan beacon
+    fillRect(sim, 244, 122, 247, 126, 'wind_turbine');
+    fillRect(sim, 248, 123, 256, 124, 'insulated_wire');
+    fillRect(sim, 255, 102, 256, 123, 'insulated_wire');
+    fillRect(sim, 254, 98, 257, 101, 'cyan_led');
+    // Unoccluded dam crest solar array wired to amber crest lantern
+    fillRect(sim, 264, 100, 274, 101, 'solar_cell');
+    fillRect(sim, 261, 101, 264, 101, 'insulated_wire');
+    fillRect(sim, 259, 98, 261, 101, 'lamp_copper');
     // Upper reservoir water held behind dam
     fillRect(sim, 277, 110, WORLD_WIDTH - 2, 138, 'water');
     // Lower river lagoon
@@ -261,10 +307,13 @@ export function loadPreset(sim: SimulationEngine, id: PresetId): PresetMeta {
     drawPineTree(sim, 58, 146, 28);
     drawPineTree(sim, 88, 140, 38);
 
-    // 5. Destructible Oak Supply Crates & Survey Entities!
-    spawnOakCrate(sim, 260, 88, 14);
+    // 5. Destructible Rigid Bodies (Crates & Minecart) & Articulated Pixel Entities
+    spawnOakCrate(sim, 116, 132, 14);
     spawnOakCrate(sim, 225, 136, 12);
+    spawnMinecart(sim, 386, 272);
     sim.rigs.spawnEntity('kaya', 72, 136, true);
+    sim.rigs.spawnEntity('crawler', 356, 272, true);
+    sim.rigs.spawnEntity('drone', 208, 88, true);
   } else if (id === 'geothermal_caldera') {
     for (let x = 0; x < WORLD_WIDTH; x++) {
       const n = fbm1D(x, 202);

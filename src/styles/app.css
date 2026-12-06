@@ -202,6 +202,35 @@ textarea {
   text-overflow: ellipsis;
 }
 
+@media (max-width: 1360px) {
+  .tc-topbar {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .tc-brand h1 {
+    font-size: 11.5px;
+    letter-spacing: 0.04em;
+  }
+  .tc-tab-btn {
+    padding: 4px 5px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+  .tc-topbar .tc-controls-row {
+    gap: 3px;
+  }
+  .tc-topbar .tc-btn {
+    padding: 4px 5px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+  .tc-topbar .tc-select {
+    padding: 4px 4px;
+    font-size: 10.5px;
+    max-width: 112px;
+  }
+}
+
 /* Main Workspace Area */
 .tc-workspace {
   flex: 1;

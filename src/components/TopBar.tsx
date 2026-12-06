@@ -11,6 +11,7 @@ import {
   Sun,
   Images,
   Layers,
+  UserCheck,
 } from 'lucide-react';
 import { PRESET_LIST, PresetId } from '../engine/sim/Presets';
 import { ViewMode } from '../engine/render/WebGL2Renderer';
@@ -32,6 +33,8 @@ interface TopBarProps {
   onResetPreset: () => void;
   onClearWorld: () => void;
   onOpenGallery: () => void;
+  controlKaya: boolean;
+  onToggleControlKaya: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -49,6 +52,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetPreset,
   onClearWorld,
   onOpenGallery,
+  controlKaya,
+  onToggleControlKaya,
 }) => {
   return (
     <header className="tc-topbar">
@@ -158,6 +163,15 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
         <button id="btn-clear-world" className="tc-btn danger" onClick={onClearWorld} title="Clear World">
           <Trash2 size={13} />
+        </button>
+
+        <button
+          id="btn-control-kaya"
+          className={`tc-btn ${controlKaya ? 'primary' : ''}`}
+          onClick={onToggleControlKaya}
+          title="Play as Dr. Kaya (WASD/Arrows + F or Shift+Click spray)"
+        >
+          <UserCheck size={13} /> {controlKaya ? 'Kaya: Player' : 'Play Kaya'}
         </button>
 
         <button id="btn-ref-gallery" className="tc-btn" onClick={onOpenGallery}>

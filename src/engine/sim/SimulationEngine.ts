@@ -14,6 +14,7 @@ export class SimulationEngine {
   public paused = false;
   public speedMultiplier = 1;
   public ambientTemp = 20.0;
+  public sunlightFactor = 0.92;
 
   private readonly fireId: number;
   private readonly smokeId: number;
@@ -23,6 +24,14 @@ export class SimulationEngine {
   private readonly stoneId: number;
   private readonly ashId: number;
   private readonly magmaId: number;
+  private readonly waterId: number;
+  private readonly waterSourceId: number;
+  private readonly drainGrateId: number;
+  private readonly magmaVentId: number;
+  private readonly solarCellId: number;
+  private readonly windTurbineId: number;
+  private readonly sensorThermalId: number;
+  private readonly blastingCapId: number;
 
   constructor(registry: ElementRegistry = defaultRegistry) {
     this.registry = registry;
@@ -39,6 +48,14 @@ export class SimulationEngine {
     this.stoneId = registry.getId('stone');
     this.ashId = registry.getId('ash');
     this.magmaId = registry.getId('magma');
+    this.waterId = registry.getId('water');
+    this.waterSourceId = registry.getId('water_source');
+    this.drainGrateId = registry.getId('drain_grate');
+    this.magmaVentId = registry.getId('magma_vent');
+    this.solarCellId = registry.getId('solar_cell');
+    this.windTurbineId = registry.getId('wind_turbine');
+    this.sensorThermalId = registry.getId('sensor_thermal');
+    this.blastingCapId = registry.getId('blasting_cap');
   }
 
   public clearAll(): void {
@@ -121,7 +138,7 @@ export class SimulationEngine {
     // 2. Destructible Rigid Bodies & Articulated Pixel Rigs
     const pendingExplosions: Array<[number, number, number, number]> = [];
     this.rigidBodies.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]));
-    this.rigs.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]));
+    this.rigs.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]), this.pressure);
 
     // 3. Swap double-buffered chunk dirty rectangles
     g.swapDirtyBuffers();
@@ -233,13 +250,99 @@ export class SimulationEngine {
             }
             temp[idx] = curT;
 
-            // C. Electricity propagation & Joule heating (Powder Toy spark model)
+            // C. Electricity propagation, Active Emitters, Generators, Sensors & Joule heating
+            if (m === this.waterSourceId) {
+              g.markDirty(x, y);
+              if (g.fastRand() < 0.38) {
+                if (y < WORLD_HEIGHT - 1 && matId[idx + WORLD_WIDTH] === 0 && rigidMask[idx + WORLD_WIDTH] === 0) {
+                  g.setCell(x, y + 1, this.waterId, this.ambientTemp);
+                } else {
+                  const sx = x + (g.fastRand() < 0.5 ? 1 : -1);
+                  if (sx >= 0 && sx < WORLD_WIDTH) {
+                    const si = rowOffset + sx;
+                    if (matId[si] === 0 && rigidMask[si] === 0) {
+                      g.setCell(sx, y, this.waterId, this.ambientTemp);
+                    }
+                  }
+                }
+              }
+            } else if (m === this.drainGrateId) {
+              if (((tick + x + y) & 3) === 0) g.markDirty(x, y);
+              if (y > 0) {
+                const ui = idx - WORLD_WIDTH;
+                if (rigidMask[ui] === 0 && reg.stateCode[matId[ui]] === 2) g.setCell(x, y - 1, 0, this.ambientTemp);
+              }
+              if (x > 0) {
+                const li = idx - 1;
+                if (rigidMask[li] === 0 && reg.stateCode[matId[li]] === 2) g.setCell(x - 1, y, 0, this.ambientTemp);
+              }
+              if (x < WORLD_WIDTH - 1) {
+                const ri = idx + 1;
+                if (rigidMask[ri] === 0 && reg.stateCode[matId[ri]] === 2) g.setCell(x + 1, y, 0, this.ambientTemp);
+              }
+              if (y < WORLD_HEIGHT - 1) {
+                const di = idx + WORLD_WIDTH;
+                if (rigidMask[di] === 0 && reg.stateCode[matId[di]] === 2) g.setCell(x, y + 1, 0, this.ambientTemp);
+              }
+            } else if (m === this.magmaVentId) {
+              curT = Math.max(curT, 1450);
+              temp[idx] = curT;
+              g.markDirty(x, y);
+              if (y > 0) {
+                const ui = idx - WORLD_WIDTH;
+                if (matId[ui] === 0 && rigidMask[ui] === 0 && g.fastRand() < 0.14) {
+                  g.setCell(x, y - 1, this.magmaId, 1420);
+                } else if (matId[ui] === this.magmaId && temp[ui] < 1380) {
+                  temp[ui] = 1420;
+                  g.markDirty(x, y - 1);
+                }
+              }
+            } else if (m === this.solarCellId) {
+              g.markDirty(x, y);
+              if (this.sunlightFactor > 0.25) {
+                let occluded = false;
+                for (let sy = y - 1; sy >= 0; sy -= sy > y - 8 ? 1 : 3) {
+                  const am = matId[sy * WORLD_WIDTH + x];
+                  if (am !== 0 && reg.opacity[am] > 0.65) {
+                    occluded = true;
+                    break;
+                  }
+                }
+                if (!occluded) {
+                  charge[idx] = 255;
+                }
+              }
+            } else if (m === this.windTurbineId) {
+              g.markDirty(x, y);
+              let activeFlow = false;
+              if (y > 0 && reg.stateCode[matId[idx - WORLD_WIDTH]] === 2) activeFlow = true;
+              else if (x > 0 && reg.stateCode[matId[idx - 1]] === 2) activeFlow = true;
+              else if (x < WORLD_WIDTH - 1 && reg.stateCode[matId[idx + 1]] === 2) activeFlow = true;
+              else if (y < WORLD_HEIGHT - 1 && reg.stateCode[matId[idx + WORLD_WIDTH]] === 2) activeFlow = true;
+              else {
+                const [wx, wy] = this.pressure.sampleWindAt(x, y);
+                if (Math.hypot(wx, wy) > 0.7) activeFlow = true;
+              }
+              if (activeFlow) {
+                charge[idx] = 255;
+              }
+            } else if (m === this.sensorThermalId) {
+              g.markDirty(x, y);
+              if (curT >= 150) {
+                charge[idx] = 255;
+              }
+            }
+
             if (reg.isPowerSource[m]) {
               charge[idx] = 255;
               g.markDirty(x, y);
             }
             const curCharge = charge[idx];
             if (curCharge >= 128) {
+              if (m === this.blastingCapId) {
+                pendingExplosions.push([x, y, 7.5, 2600]);
+                continue;
+              }
               // Active electrical pulse! Propagate to ready conductive neighbors
               const res = reg.elecRes[m];
               if (res > 0.1) {

@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, User, Upload, Download, Play } from 'lucide-react';
+import { Bot, User, Zap, Upload, Download, Play } from 'lucide-react';
 import { SimulationEngine } from '../../engine/sim/SimulationEngine';
 import {
   DEFAULT_CRAWLER_GAIT,
+  DEFAULT_DRONE_GAIT,
   DEFAULT_KAYA_GAIT,
   RigArchetype,
   RigGaitParams,
 } from '../../engine/tools/RigMotionEngine';
+import { LOCKED_MOTION_CLIPS, LockedMotionClip } from '../../data/lockedMotionClips';
+import { resolveRefSrc } from '../../data/embeddedRefs';
 
 interface RigMotionPanelProps {
   sim: SimulationEngine;
@@ -207,6 +210,32 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
     );
   };
 
+  const loadLockedClip = (clip: LockedMotionClip) => {
+    const img = new Image();
+    img.onload = () => {
+      const tw = Math.floor(img.width / clip.frameCount);
+      const th = img.height;
+      const c = document.createElement('canvas');
+      c.width = tw;
+      c.height = th;
+      const ctx = c.getContext('2d')!;
+      const extracted: ImageData[] = [];
+      for (let i = 0; i < clip.frameCount; i++) {
+        ctx.clearRect(0, 0, tw, th);
+        ctx.drawImage(img, i * tw, 0, tw, th, 0, 0, tw, th);
+        extracted.push(ctx.getImageData(0, 0, tw, th));
+      }
+      setArchetype(clip.archetype);
+      setGait({ ...clip.gait });
+      applyGaitToActive(clip.gait);
+      setFrames(extracted);
+      setMarks({ ...clip.keyMarks });
+      setFrameIdx(0);
+      setExtractorMsg(`Loaded locked reference clip "${clip.title}" (${clip.frameCount} frames, ${tw}×${th}).`);
+    };
+    img.src = resolveRefSrc(clip.stripPath);
+  };
+
   const exportMotionJson = () => {
     const payload = JSON.stringify({ archetype, gait, keyframeMarks: marks }, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
@@ -226,8 +255,9 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
       <div className="tc-studio-body">
         <div className="tc-section">
           <div className="tc-section-title">Pixel-Element Articulated Entities</div>
-          <div className="tc-controls-row">
+          <div className="tc-controls-row" style={{ flexWrap: 'wrap' }}>
             <button
+              id="btn-archetype-kaya"
               className={`tc-btn ${archetype === 'kaya' ? 'active' : ''}`}
               style={{ flex: 1, justifyContent: 'center' }}
               onClick={() => {
@@ -238,6 +268,7 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
               <User size={13} /> Dr. Kaya
             </button>
             <button
+              id="btn-archetype-crawler"
               className={`tc-btn ${archetype === 'crawler' ? 'active' : ''}`}
               style={{ flex: 1, justifyContent: 'center' }}
               onClick={() => {
@@ -245,7 +276,18 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
                 setGait({ ...DEFAULT_CRAWLER_GAIT });
               }}
             >
-              <Bot size={13} /> Survey Crawler
+              <Bot size={13} /> Crawler
+            </button>
+            <button
+              id="btn-archetype-drone"
+              className={`tc-btn ${archetype === 'drone' ? 'active' : ''}`}
+              style={{ flex: 1, justifyContent: 'center' }}
+              onClick={() => {
+                setArchetype('drone');
+                setGait({ ...DEFAULT_DRONE_GAIT });
+              }}
+            >
+              <Zap size={13} /> Arc Drone
             </button>
           </div>
 
@@ -268,10 +310,10 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
             className="tc-btn primary"
             style={{ justifyContent: 'center', padding: '7px 10px' }}
             onClick={() => {
-              sim.rigs.spawnEntity(archetype, 256, 80, autonomous, gait);
+              sim.rigs.spawnEntity(archetype, 256, archetype === 'drone' ? 76 : 80, autonomous, gait);
             }}
           >
-            Spawn {archetype === 'kaya' ? 'Dr. Kaya' : 'Survey Crawler Mk.II'} ({sim.rigs.entities.length} active)
+            Spawn {archetype === 'kaya' ? 'Dr. Kaya' : archetype === 'drone' ? 'Arc-Maintenance Drone' : 'Survey Crawler Mk.II'} ({sim.rigs.entities.length} active)
           </button>
         </div>
 
@@ -283,7 +325,7 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
               ['Step Lift Height', 'stepHeight', 1, 8, 0.2],
               ['Torso Bob', 'torsoBob', 0, 3.5, 0.1],
               ['Velocity Lean', 'leanAngle', 0, 0.25, 0.01],
-              ['Cycle Speed', 'cycleSpeed', 0.08, 0.6, 0.02],
+              ['Cycle Speed', 'cycleSpeed', 0.08, 0.75, 0.02],
               ['Verlet Damping', 'verletDamping', 0.75, 0.99, 0.01],
               ['Headlamp GI Power', 'headlightPower', 0, 1.8, 0.05],
             ] as const
@@ -307,7 +349,7 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
 
         <div className="tc-section">
           <div className="tc-section-title">Video / Frame-Strip Motion Extractor</div>
-          <div className="tc-controls-row">
+          <div className="tc-controls-row" style={{ flexWrap: 'wrap' }}>
             <label className="tc-btn" style={{ flex: 1, justifyContent: 'center' }}>
               <Upload size={12} /> Video / Strip
               <input
@@ -318,6 +360,19 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
               />
             </label>
             <button className="tc-btn" onClick={loadDemoWalkStrip}>Demo Strip</button>
+          </div>
+          <div className="tc-controls-row" style={{ flexWrap: 'wrap' }}>
+            {LOCKED_MOTION_CLIPS.map((clip) => (
+              <button
+                key={clip.id}
+                id={`btn-clip-${clip.id}`}
+                className="tc-btn"
+                style={{ flex: 1, fontSize: 10.5, justifyContent: 'center' }}
+                onClick={() => loadLockedClip(clip)}
+              >
+                {clip.archetype === 'kaya' ? 'Locked Kaya Strip' : 'Locked Crawler Strip'}
+              </button>
+            ))}
           </div>
 
           <canvas

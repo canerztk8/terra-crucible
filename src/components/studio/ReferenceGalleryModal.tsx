@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, Unlock, Hammer, Sun, Download, X } from 'lucide-react';
-import { REFERENCE_CANDIDATES, ReferenceItem } from '../../data/referenceRegistry';
+import { DEFAULT_LOCKED_IDS, REFERENCE_CANDIDATES, ReferenceItem } from '../../data/referenceRegistry';
 import { resolveRefSrc } from '../../data/embeddedRefs';
 
 export type { ReferenceItem };
@@ -11,7 +11,7 @@ interface ReferenceGalleryModalProps {
   onCompareInLightingLab: (path: string) => void;
 }
 
-const STORAGE_KEY = 'terra_crucible_locked_refs_v1';
+const STORAGE_KEY = 'terra_crucible_locked_refs_v2';
 
 export const ReferenceGalleryModal: React.FC<ReferenceGalleryModalProps> = ({
   onClose,
@@ -22,9 +22,9 @@ export const ReferenceGalleryModal: React.FC<ReferenceGalleryModalProps> = ({
   const [lockedIds, setLockedIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      return saved ? JSON.parse(saved) : [];
+      return saved ? JSON.parse(saved) : DEFAULT_LOCKED_IDS;
     } catch {
-      return [];
+      return DEFAULT_LOCKED_IDS;
     }
   });
 

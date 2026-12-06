@@ -104,18 +104,36 @@ void main() {
   }
 
   // === VIEW MODE 0: FULL REALISTIC LIT COMPOSITE ===
-  // 1. Atmospheric Sky & Subterranean Cavern Backdrop for empty Air
+  // 1. Atmospheric Sky, Distant Alpine Ridges & GI-Lit Stratified Cavern Backwall for empty Air
   float sunElev = sin(uSunAngle);
   float dayFac = smoothstep(-0.1, 0.3, sunElev);
   float goldenFac = smoothstep(0.55, 0.05, sunElev) * smoothstep(-0.2, 0.08, sunElev);
-  vec3 dayTop = mix(vec3(0.06, 0.09, 0.15), mix(vec3(0.26, 0.44, 0.72), vec3(0.28, 0.36, 0.52), goldenFac), dayFac);
-  vec3 dayBot = mix(vec3(0.10, 0.13, 0.19), mix(vec3(0.62, 0.72, 0.80), vec3(0.86, 0.56, 0.32), goldenFac), dayFac);
-  vec3 skyGrad = mix(dayBot, dayTop, clamp((vUv.y - 0.35) * 1.6, 0.0, 1.0)) * (0.18 + 0.82 * uSkyIntensity);
+  vec3 dayTop = mix(vec3(0.06, 0.09, 0.15), mix(vec3(0.24, 0.42, 0.70), vec3(0.25, 0.34, 0.50), goldenFac), dayFac);
+  vec3 dayBot = mix(vec3(0.10, 0.13, 0.19), mix(vec3(0.62, 0.72, 0.80), vec3(0.90, 0.58, 0.30), goldenFac), dayFac);
+  vec3 skyGrad = mix(dayBot, dayTop, clamp((vUv.y - 0.38) * 1.65, 0.0, 1.0)) * (0.16 + 0.84 * uSkyIntensity);
 
-  // Enclosed caverns (low GI + below mid-horizon) settle naturally into dark atmospheric slate
+  vec2 pCell = floor(vUv * vec2(512.0, 320.0));
+  float px = pCell.x;
+  float ridgeFar = 0.62 + 0.085 * sin(px * 0.021 + 0.6) + 0.042 * sin(px * 0.068 - 1.2) + 0.018 * abs(sin(px * 0.15));
+  float ridgeNear = 0.52 + 0.06 * sin(px * 0.031 + 2.4) + 0.028 * cos(px * 0.09);
+
+  vec3 farPeakCol = mix(vec3(0.14, 0.19, 0.28), vec3(0.48, 0.40, 0.36), goldenFac * 0.68) * (0.22 + 0.78 * uSkyIntensity);
+  vec3 nearTreeCol = mix(vec3(0.07, 0.10, 0.14), vec3(0.16, 0.18, 0.21), goldenFac * 0.45) * (0.25 + 0.75 * uSkyIntensity);
+  vec3 openSkyBackdrop = skyGrad;
+  if (vUv.y < ridgeFar) openSkyBackdrop = mix(openSkyBackdrop, farPeakCol, smoothstep(0.36, 0.48, vUv.y));
+  if (vUv.y < ridgeNear) openSkyBackdrop = mix(openSkyBackdrop, nearTreeCol, smoothstep(0.36, 0.48, vUv.y));
+
   float giLuma = dot(gi, vec3(0.299, 0.587, 0.114));
-  float airLightMask = clamp(giLuma * 0.85, 0.04, 1.0);
-  vec3 airBackground = mix(vec3(0.035, 0.042, 0.055), skyGrad * 0.65, smoothstep(0.32, 0.65, vUv.y)) * airLightMask + gi * 0.24;
+  float airLightMask = clamp(giLuma * 0.90, 0.10, 1.0);
+
+  // Pixel-grid stratified basalt cavern backwall lit directly by 2D Radiance Cascades GI
+  float cellNoise = fract(sin(dot(pCell, vec2(12.9898, 78.233))) * 43758.5453);
+  float strata = sin(pCell.y * 0.26 + sin(pCell.x * 0.055) * 2.2) * 0.5 + 0.5;
+  vec3 caveWallAlbedo = mix(vec3(0.044, 0.050, 0.064), vec3(0.092, 0.098, 0.116), strata * 0.65 + cellNoise * 0.35);
+  vec3 caveBackwall = caveWallAlbedo * (gi * 1.18 + vec3(uAmbientFloor * 0.42));
+
+  float horizonMix = smoothstep(0.40, 0.54, vUv.y) * smoothstep(0.12, 0.48, giLuma);
+  vec3 airBackground = mix(caveBackwall, openSkyBackdrop * airLightMask + gi * 0.22, horizonMix);
 
   if (alb.a < 0.02) {
     vec3 finalAir = airBackground + bloom * uBloomIntensity + em.rgb * 4.0;

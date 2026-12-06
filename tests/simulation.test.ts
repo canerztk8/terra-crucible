@@ -234,4 +234,101 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
 
     expect(kaya.stampedIndices.length).toBeGreaterThan(20);
   });
+
+  it('registers >= 170 realistic elements including Phase 2 emitters, sensors, and energetics', () => {
+    const reg = new ElementRegistry();
+    expect(reg.elements.length).toBeGreaterThanOrEqual(170);
+    for (const key of [
+      'concrete_powder',
+      'water_source',
+      'drain_grate',
+      'magma_vent',
+      'solar_cell',
+      'wind_turbine',
+      'sensor_thermal',
+      'lamp_copper',
+      'blasting_cap',
+      'c4',
+      'liquid_oxygen',
+    ]) {
+      expect(reg.getId(key)).toBeGreaterThan(0);
+    }
+  });
+
+  it('hydrates concrete_powder with water into wet_concrete slurry', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    for (let x = 82; x <= 88; x++) sim.grid.setCellByKey(x, 120, 'stone');
+    for (let y = 114; y <= 120; y++) {
+      sim.grid.setCellByKey(82, y, 'stone');
+      sim.grid.setCellByKey(88, y, 'stone');
+    }
+    sim.grid.setCellByKey(85, 119, 'concrete_powder');
+    sim.grid.setCellByKey(85, 118, 'water');
+
+    for (let i = 0; i < 20; i++) sim.step();
+
+    const wetId = sim.registry.getId('wet_concrete');
+    const solidId = sim.registry.getId('concrete');
+    let found = false;
+    for (let y = 116; y <= 119; y++) {
+      for (let x = 83; x <= 87; x++) {
+        const m = sim.grid.matId[y * WORLD_WIDTH + x];
+        if (m === wetId || m === solidId) found = true;
+      }
+    }
+    expect(found).toBe(true);
+  });
+
+  it('activates solar_cell electrical output when unoccluded under sunlight and stops when shaded', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    sim.sunlightFactor = 1.0;
+    sim.grid.setCellByKey(120, 140, 'solar_cell');
+    sim.grid.setCellByKey(121, 140, 'copper_wire');
+    sim.step();
+    const cellIdx = 140 * WORLD_WIDTH + 120;
+    const wireIdx = 140 * WORLD_WIDTH + 121;
+    expect(sim.grid.charge[cellIdx]).toBeGreaterThanOrEqual(120);
+    expect(sim.grid.charge[wireIdx]).toBeGreaterThanOrEqual(128);
+
+    // Block direct sky above solar cell with opaque stone roof & let charge decay
+    for (let x = 118; x <= 122; x++) sim.grid.setCellByKey(x, 134, 'stone');
+    for (let i = 0; i < 12; i++) sim.step();
+    expect(sim.grid.charge[cellIdx]).toBe(0);
+    expect(sim.grid.charge[wireIdx]).toBe(0);
+  });
+
+  it('detonates electrical blasting_cap when triggered by battery wire pulse', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    sim.grid.setCellByKey(150, 150, 'battery');
+    for (let x = 151; x <= 155; x++) sim.grid.setCellByKey(x, 150, 'copper_wire');
+    sim.grid.setCellByKey(156, 150, 'blasting_cap');
+    for (let x = 157; x <= 160; x++) sim.grid.setCellByKey(x, 150, 'stone');
+
+    for (let i = 0; i < 16; i++) sim.step();
+
+    const [, , pres] = sim.pressure.sampleWindAt(156, 150);
+    expect(pres).toBeGreaterThan(2);
+    expect(sim.grid.matId[150 * WORLD_WIDTH + 156]).not.toBe(sim.registry.getId('blasting_cap'));
+  });
+
+  it('hovers Arc-Maintenance Drone via PID, drives downward rotor airflow, and shorts in water', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    for (let x = 180; x <= 260; x++) sim.grid.setCellByKey(x, 200, 'stone');
+    const drone = sim.rigs.spawnEntity('drone', 220, 185, true);
+
+    for (let i = 0; i < 15; i++) sim.step();
+    expect(drone.stampedIndices.length).toBeGreaterThan(10);
+    expect(drone.y).toBeLessThan(195);
+    const [, wy] = sim.pressure.sampleWindAt(drone.x, drone.y + 4);
+    expect(wy).toBeGreaterThan(0);
+
+    // Immerse drone directly in water pool
+    for (let y = Math.round(drone.y) - 6; y <= Math.round(drone.y) + 2; y++) {
+      for (let x = Math.round(drone.x) - 5; x <= Math.round(drone.x) + 5; x++) {
+        sim.grid.setCellByKey(x, y, 'water');
+      }
+    }
+    for (let i = 0; i < 5; i++) sim.step();
+    expect(drone.shorted).toBe(true);
+  });
 });

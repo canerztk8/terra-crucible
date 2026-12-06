@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """
-Generate crisp 1px-native realistic pixel-art candidate reference sprites
-matching Terra Crucible's World Ref A / World Ref B mineral and industrial color ramps.
-Outputs 8x nearest-neighbor PNGs into both public/references/candidates/ and the
-artifact directory for visual review and Asset Forge ingestion.
+Generate crisp 1px-native realistic pixel-art candidate & locked-derivative sheets
+matching Terra Crucible's locked World Ref A & Protagonist A (Dr. Kaya) ramps.
 """
 
+import math
 from pathlib import Path
 from PIL import Image
 
@@ -13,64 +12,50 @@ BG = (82, 88, 96, 255)  # #525860 neutral mid-gray
 
 PALETTE = {
     ".": None,
-    # Outlines & Dark Rubber
-    "k": (30, 33, 38, 255),      # crisp mineral outline
-    "r": (48, 52, 58, 255),      # vulcanized rubber dark
-    "R": (66, 71, 79, 255),      # rubber highlight
-    # Slate Pants & Titanium
-    "s": (58, 66, 78, 255),      # slate shadow
-    "S": (82, 92, 108, 255),     # slate mid
-    "T": (112, 124, 140, 255),   # slate highlight / titanium light
-    # Steel & Iron
-    "i": (74, 80, 88, 255),      # iron dark
-    "I": (118, 126, 136, 255),   # steel mid
-    "M": (168, 176, 186, 255),   # bright machined steel
-    "u": (132, 74, 42, 255),     # rust iron
-    # Copper & Brass
-    "c": (138, 76, 44, 255),     # dark copper
-    "C": (188, 114, 62, 255),    # copper mid
-    "b": (214, 162, 72, 255),    # brass mid
-    "B": (240, 198, 108, 255),   # bright brass highlight
-    # Ochre-Amber Parka (Protagonist A)
-    "o": (146, 86, 26, 255),     # ochre shadow
-    "O": (198, 128, 38, 255),    # ochre mid
-    "A": (232, 168, 64, 255),    # ochre highlight
-    # Olive Coat (Protagonist B)
-    "v": (68, 82, 52, 255),      # olive shadow
-    "V": (96, 114, 72, 255),     # olive mid
-    "L": (128, 146, 98, 255),    # olive highlight
-    # Rust-Orange Thermal Suit (Protagonist C)
-    "t": (150, 66, 36, 255),     # thermal suit shadow
-    "H": (204, 96, 46, 255),     # thermal suit mid
-    "h": (236, 132, 70, 255),    # thermal suit highlight
-    # Skin
-    "p": (176, 128, 98, 255),    # skin shadow
-    "P": (214, 164, 130, 255),   # skin mid
-    # Hair
-    "d": (56, 44, 38, 255),      # dark hair
-    # Glass & Visor
-    "g": (92, 142, 164, 255),    # glass mid
-    "G": (154, 206, 224, 255),   # glass specular
-    # Warm Flame / Headlamp / LED
-    "e": (235, 112, 34, 255),    # ember orange
-    "E": (255, 188, 66, 255),    # warm lamp gold
-    "Y": (255, 238, 164, 255),   # incandescent core
-    # Wood (Oak / Pine)
-    "w": (98, 64, 38, 255),      # oak shadow
-    "W": (142, 98, 58, 255),     # oak mid
-    "n": (178, 132, 84, 255),    # oak highlight
-    # Pine Foliage
-    "f": (38, 72, 42, 255),      # pine shadow
-    "F": (58, 106, 58, 255),     # pine mid
-    "l": (88, 138, 74, 255),     # pine highlight
-    # Brick & Furnace
-    "x": (118, 54, 42, 255),     # brick shadow
-    "X": (162, 76, 56, 255),     # brick mid
-    "m": (184, 174, 160, 255),   # mortar / concrete
-    # Propane Red Steel
-    "q": (136, 38, 36, 255),     # red steel shadow
-    "Q": (188, 56, 48, 255),     # red steel mid
-    "z": (222, 92, 78, 255),     # red steel highlight
+    "k": (30, 33, 38, 255),
+    "r": (48, 52, 58, 255),
+    "R": (66, 71, 79, 255),
+    "s": (58, 66, 78, 255),
+    "S": (82, 92, 108, 255),
+    "T": (112, 124, 140, 255),
+    "i": (74, 80, 88, 255),
+    "I": (118, 126, 136, 255),
+    "M": (168, 176, 186, 255),
+    "u": (132, 74, 42, 255),
+    "c": (138, 76, 44, 255),
+    "C": (188, 114, 62, 255),
+    "b": (214, 162, 72, 255),
+    "B": (240, 198, 108, 255),
+    "o": (146, 86, 26, 255),
+    "O": (198, 128, 38, 255),
+    "A": (232, 168, 64, 255),
+    "v": (68, 82, 52, 255),
+    "V": (96, 114, 72, 255),
+    "L": (128, 146, 98, 255),
+    "t": (150, 66, 36, 255),
+    "H": (204, 96, 46, 255),
+    "h": (236, 132, 70, 255),
+    "p": (176, 128, 98, 255),
+    "P": (214, 164, 130, 255),
+    "d": (56, 44, 38, 255),
+    "g": (92, 142, 164, 255),
+    "G": (154, 206, 224, 255),
+    "e": (235, 112, 34, 255),
+    "E": (255, 188, 66, 255),
+    "Y": (255, 238, 164, 255),
+    "w": (98, 64, 38, 255),
+    "W": (142, 98, 58, 255),
+    "n": (178, 132, 84, 255),
+    "f": (38, 72, 42, 255),
+    "F": (58, 106, 58, 255),
+    "l": (88, 138, 74, 255),
+    "x": (118, 54, 42, 255),
+    "X": (162, 76, 56, 255),
+    "m": (184, 174, 160, 255),
+    "q": (136, 38, 36, 255),
+    "Q": (188, 56, 48, 255),
+    "z": (222, 92, 78, 255),
+    "N": (72, 212, 240, 255),  # Cyan LED
 }
 
 
@@ -87,15 +72,13 @@ def render_ascii_sprite(rows: list[str], pad: int = 4) -> Image.Image:
     return img
 
 
-def save_both(img: Image.Image, name: str, scale: int, repo_dir: Path, artifact_dir: Path):
+def save_multi(img: Image.Image, name: str, scale: int, dirs: list[Path]):
     up = img.resize((img.width * scale, img.height * scale), Image.Resampling.NEAREST)
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    up.save(repo_dir / name, format="PNG")
-    up.save(artifact_dir / name, format="PNG")
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
+        up.save(d / name, format="PNG")
 
 
-# 1) Protagonist A — Dr. Kaya (Ochre-amber parka, slate pants, brass headlamp, belt lantern, brass probe)
 PROTAGONIST_A = [
     ".........kkkkkk...................",
     "........kBBBBbbk..................",
@@ -131,7 +114,6 @@ PROTAGONIST_A = [
     "......kkkkkk.kkkkkkk..............",
 ]
 
-# 2) Protagonist B — Geophysicist (Olive waxed coat, amber scarf, copper backpack + gauge, goggles)
 PROTAGONIST_B = [
     ".........kkkkkk...................",
     "........kddGGddk..................",
@@ -161,7 +143,6 @@ PROTAGONIST_B = [
     "......kkkkkk..kkkkkkk.............",
 ]
 
-# 3) Protagonist C — Volcanologist / Thermal Chemist (Titanium & rust-orange suit, glowing glass helmet)
 PROTAGONIST_C = [
     "........kkkkkkkk..................",
     ".......kTTTMMTTTk.................",
@@ -190,7 +171,6 @@ PROTAGONIST_C = [
     ".....kkkkkk..kkkkkkk..............",
 ]
 
-# 4) Survey Crawler Mk.II — 4-legged autonomous steel/copper/rubber/amber-eye rover
 PROP_ROVER = [
     "....................................",
     "............kkkkkkkkkk..............",
@@ -215,7 +195,41 @@ PROP_ROVER = [
     ".kkkkk...kkkkk.....kkkkk...kkkkk....",
 ]
 
-# 5) Oak Wood Crate with Iron Corner Brackets
+# Phase 2 Locked Derivative: Arc-Maintenance Quad-Rotor Drone
+ENTITY_DRONE_ARC = [
+    ".kkkkkkk..............kkkkkkk.",
+    "kMMMMMMMk............kMMMMMMMk",
+    "...kIk..................kIk...",
+    "..kIIIkkkkkkkkkkkkkkkkkkIIIk..",
+    ".kMIIIIIIIIIIIIIIIIIIIIIIIIMk.",
+    ".kMICCCCCCkGGGGGGkCCCCCCCCIMk.",
+    ".kMICbEEbCkGNNNNgkCCCCCCCCIMk.",
+    "..kMIbbbbIkGGGGGGkIIIIIIIIMk..",
+    "...kkkCCkkkkkkkkkkkkkkCCkkk...",
+    ".....kIIk....kbbk....kIIk.....",
+    ".....kIk.....kNNk.....kIk.....",
+    "....krrk.....kYYk.....krrk....",
+    "....kkkk......kk......kkkk....",
+]
+
+# Phase 2 Locked Derivative: Weathered Iron & Oak Mining Ore Cart (World Ref A)
+PROP_MINECART = [
+    "..............................",
+    "..kkkkkkkkkkkkkkkkkkkkkkkkkk..",
+    ".kMMIIIIIIIIIIIIIIIIIIIIIIIMk.",
+    ".kMIIWWWWWWWWWWWWWWWWWWWWIIk..",
+    "..kIIWnnnnnnnnnnnnnnnnnnWIIk..",
+    "..kIIWwwwwwwwwwwwwwwwwwwWIIk..",
+    "..kIIIIIIIIIIIIIIIIIIIIIIIIk..",
+    "...kIuuuuIIIIIIIIIIIIuuuuIk...",
+    "....kkkkkkkkkkkkkkkkkkkkkk....",
+    ".....kMMMk..........kMMMk.....",
+    "....kMIkIMk........kMIkIMk....",
+    "....kMIIIIMk......kMIIIIMk....",
+    ".....kMMMk..........kMMMk.....",
+    "......kkk............kkk......",
+]
+
 PROP_CRATE = [
     "kkkkkkkkkkkkkkkkkkkk",
     "kIIIWWWWWWWWWWWWIIIk",
@@ -237,7 +251,6 @@ PROP_CRATE = [
     "kkkkkkkkkkkkkkkkkkkk",
 ]
 
-# 6) Copper & Glass Storm Lantern
 PROP_LANTERN = [
     ".......kkkk.......",
     "......kBBBBk......",
@@ -258,7 +271,6 @@ PROP_LANTERN = [
     "...kkkkkkkkkkkk...",
 ]
 
-# 7) Pressurized Red Steel Propane Cylinder
 PROP_PROPANE = [
     ".....kkkkkk.....",
     "....kBBBBBBk....",
@@ -282,7 +294,6 @@ PROP_PROPANE = [
     "...kkkkkkkkkk...",
 ]
 
-# 8) Pine Tree (for sheet)
 PROP_PINE = [
     ".........kk.........",
     "........kllk........",
@@ -306,7 +317,6 @@ PROP_PINE = [
     "........kkkk........",
 ]
 
-# 9) Cast-Iron Anvil
 PROP_ANVIL = [
     "....kkkkkkkkkkkkkkkk...",
     "..kkMMMMMMMMMMMMMMMMkkk",
@@ -321,7 +331,6 @@ PROP_ANVIL = [
     "....kkkkkkkkkkkkkkk....",
 ]
 
-# 10) Brick & Firebrick Foundry Furnace Module
 PROP_FURNACE = [
     "......kkkkkk........",
     ".....kIIIIIIk.......",
@@ -341,6 +350,72 @@ PROP_FURNACE = [
 ]
 
 
+def draw_line(px, x0: int, y0: int, x1: int, y1: int, col):
+    steps = max(1, int(max(abs(x1 - x0), abs(y1 - y0)) * 2))
+    for s in range(steps + 1):
+        t = s / steps
+        x = round(x0 + (x1 - x0) * t)
+        y = round(y0 + (y1 - y0) * t)
+        px[x, y] = col
+
+
+def build_kaya_walk_strip() -> Image.Image:
+    """6-frame horizontal walk-cycle strip strictly derived from locked Dr. Kaya."""
+    fw, fh = 48, 48
+    strip = Image.new("RGBA", (fw * 6, fh), BG)
+    upper = render_ascii_sprite(PROTAGONIST_A[:22], pad=0)
+
+    for f in range(6):
+        tile = Image.new("RGBA", (fw, fh), BG)
+        ph = (f / 6.0) * math.pi * 2.0
+        bob = round(abs(math.sin(ph)) * 1.6)
+        tile.paste(upper, (7, 6 - bob), upper)
+        px = tile.load()
+        hip_x, hip_y = 19, 28 - bob
+
+        for leg in range(2):
+            lph = ph + (0 if leg == 0 else math.pi)
+            foot_x = round(hip_x + math.cos(lph) * 6.5)
+            foot_y = round(41 - max(0.0, -math.sin(lph)) * 4.5)
+            knee_x = round((hip_x + foot_x) * 0.5 + 1.5)
+            knee_y = round((hip_y + foot_y) * 0.5)
+            col_leg = PALETTE["S"] if leg == 0 else PALETTE["s"]
+            draw_line(px, hip_x, hip_y, knee_x, knee_y, col_leg)
+            draw_line(px, knee_x, knee_y, foot_x, foot_y, col_leg)
+            px[foot_x, foot_y] = PALETTE["r"]
+            px[foot_x + 1, foot_y] = PALETTE["r"]
+            px[foot_x, foot_y - 1] = PALETTE["I"]
+        strip.paste(tile, (f * fw, 0))
+    return strip
+
+
+def build_crawler_patrol_strip() -> Image.Image:
+    """6-frame tripod patrol strip strictly derived from locked Survey Crawler Mk.II."""
+    fw, fh = 48, 36
+    strip = Image.new("RGBA", (fw * 6, fh), BG)
+    chassis = render_ascii_sprite(PROP_ROVER[:13], pad=0)
+
+    for f in range(6):
+        tile = Image.new("RGBA", (fw, fh), BG)
+        ph = (f / 6.0) * math.pi * 2.0
+        bob = round(abs(math.sin(ph)) * 1.0)
+        tile.paste(chassis, (6, 6 - bob), chassis)
+        px = tile.load()
+        for l_idx, hx in enumerate([13, 20, 26, 33]):
+            hy = 18 - bob
+            lph = ph + (0 if l_idx % 2 == 0 else math.pi)
+            fx = round(hx + (-3 if l_idx < 2 else 3) + math.cos(lph) * 4.5)
+            fy = round(29 - max(0.0, -math.sin(lph)) * 3.5)
+            kx = round((hx + fx) * 0.5 + (-2 if l_idx < 2 else 2))
+            ky = round((hy + fy) * 0.5)
+            draw_line(px, hx, hy, kx, ky, PALETTE["C"])
+            draw_line(px, kx, ky, fx, fy, PALETTE["I"])
+            px[fx, fy] = PALETTE["r"]
+            px[fx + 1, fy] = PALETTE["R"]
+        strip.paste(tile, (f * fw, 0))
+    return strip
+
+
 def compose_sheet(items: list[tuple[str, list[str]]]) -> Image.Image:
     sprites = [render_ascii_sprite(rows, pad=2) for _, rows in items]
     cols = 3
@@ -358,18 +433,26 @@ def compose_sheet(items: list[tuple[str, list[str]]]) -> Image.Image:
 
 def main():
     repo_root = Path(__file__).resolve().parent.parent
-    repo_dir = repo_root / "public" / "references" / "candidates"
+    cand_dir = repo_root / "public" / "references" / "candidates"
+    lock_dir = repo_root / "public" / "references" / "locked"
     artifact_dir = Path(
         "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/1d3bf6d3-e5e9-4553-8748-a8d5a9702f79"
     )
+    all_dirs = [cand_dir, artifact_dir]
 
-    save_both(render_ascii_sprite(PROTAGONIST_A, pad=4), "protagonist_ref_a.png", 10, repo_dir, artifact_dir)
-    save_both(render_ascii_sprite(PROTAGONIST_B, pad=4), "protagonist_ref_b.png", 10, repo_dir, artifact_dir)
-    save_both(render_ascii_sprite(PROTAGONIST_C, pad=4), "protagonist_ref_c.png", 10, repo_dir, artifact_dir)
-    save_both(render_ascii_sprite(PROP_ROVER, pad=4), "prop_rover_a.png", 10, repo_dir, artifact_dir)
-    save_both(render_ascii_sprite(PROP_CRATE, pad=3), "prop_crate_a.png", 12, repo_dir, artifact_dir)
-    save_both(render_ascii_sprite(PROP_LANTERN, pad=3), "prop_lantern_a.png", 12, repo_dir, artifact_dir)
-    save_both(render_ascii_sprite(PROP_PROPANE, pad=3), "prop_propane_a.png", 12, repo_dir, artifact_dir)
+    save_multi(render_ascii_sprite(PROTAGONIST_A, pad=4), "protagonist_ref_a.png", 10, all_dirs)
+    save_multi(render_ascii_sprite(PROTAGONIST_B, pad=4), "protagonist_ref_b.png", 10, all_dirs)
+    save_multi(render_ascii_sprite(PROTAGONIST_C, pad=4), "protagonist_ref_c.png", 10, all_dirs)
+    save_multi(render_ascii_sprite(PROP_ROVER, pad=4), "prop_rover_a.png", 10, all_dirs)
+    save_multi(render_ascii_sprite(PROP_CRATE, pad=3), "prop_crate_a.png", 12, all_dirs)
+    save_multi(render_ascii_sprite(PROP_LANTERN, pad=3), "prop_lantern_a.png", 12, all_dirs)
+    save_multi(render_ascii_sprite(PROP_PROPANE, pad=3), "prop_propane_a.png", 12, all_dirs)
+
+    # Phase 2 locked derivatives
+    save_multi(render_ascii_sprite(ENTITY_DRONE_ARC, pad=4), "entity_drone_arc.png", 10, [cand_dir, lock_dir, artifact_dir])
+    save_multi(render_ascii_sprite(PROP_MINECART, pad=3), "prop_minecart_a.png", 10, [cand_dir, lock_dir, artifact_dir])
+    save_multi(build_kaya_walk_strip(), "kaya_motion_walk_strip.png", 4, [cand_dir, lock_dir, artifact_dir])
+    save_multi(build_crawler_patrol_strip(), "crawler_motion_patrol_strip.png", 4, [cand_dir, lock_dir, artifact_dir])
 
     sheet = compose_sheet([
         ("crate", PROP_CRATE),
@@ -379,8 +462,8 @@ def main():
         ("anvil", PROP_ANVIL),
         ("furnace", PROP_FURNACE),
     ])
-    save_both(sheet, "prop_lab_objects_a.png", 6, repo_dir, artifact_dir)
-    print("Generated all pixel-art reference sheets into:", repo_dir)
+    save_multi(sheet, "prop_lab_objects_a.png", 6, all_dirs)
+    print("Generated Phase 1 & Phase 2 locked derivative pixel sheets.")
 
 
 if __name__ == "__main__":

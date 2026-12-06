@@ -1,16 +1,22 @@
 {
   "project": "Terra Crucible",
   "theme": "Realistic Earth Science, Geology, Chemistry, & Engineering (Zero Fantasy)",
+  "lockedMasters": [
+    "world_ref_a",
+    "protagonist_ref_a",
+    "prop_rover_a",
+    "prop_crate_a"
+  ],
   "references": [
     {
       "id": "world_ref_a",
       "group": "world",
       "title": "World Ref A — Golden-Hour Hydro Dam & Basalt Cavern",
-      "description": "Sunlit alpine pine watershed, clear stream, concrete hydro dam & wooden crates above; dark basalt subterranean cavern lit by molten magma veins and copper work lamp below.",
+      "description": "LOCKED MASTER: Sunlit alpine pine watershed, clear stream, concrete hydro dam & wooden crates above; dark basalt subterranean cavern lit by molten magma veins and copper work lamp below.",
       "path": "/references/candidates/world_ref_a.jpg",
       "source": "ai_generated",
       "recommended": true,
-      "status": "candidate"
+      "status": "locked"
     },
     {
       "id": "world_ref_b",
@@ -36,14 +42,24 @@
       "id": "protagonist_ref_a",
       "group": "protagonist",
       "title": "Protagonist A — Dr. Kaya (Ochre Parka & Brass Headlamp)",
-      "description": "High-vis ochre-amber insulated parka, slate utility pants, steel-toed boots, brass headlamp, copper belt lantern, and brass sampling probe. Palette-matched pixel prototype.",
+      "description": "LOCKED MASTER: High-vis ochre-amber insulated parka, slate utility pants, steel-toed boots, brass headlamp, copper belt lantern, and brass sampling probe.",
       "path": "/references/candidates/protagonist_ref_a.png",
       "source": "palette_pixel_prototype",
       "recommended": true,
-      "status": "candidate"
+      "status": "locked"
     },
     {
-      "id": "protagonist_ref_b",
+      "id": "kaya_motion_walk_strip",
+      "group": "protagonist",
+      "title": "Dr. Kaya — 6-Frame Walk Motion Strip (Derived)",
+      "description": "Derived directly from locked Dr. Kaya master: 6-frame stride cycle used by Rig & Motion Studio to extract procedural 2-bone IK curves.",
+      "path": "/references/locked/kaya_motion_walk_strip.png",
+      "source": "locked_derivative",
+      "recommended": true,
+      "status": "locked"
+    },
+    {
+      "id: "protagonist_ref_b",
       "group": "protagonist",
       "title": "Protagonist B — Geophysicist Explorer (Olive Coat & Copper Pack)",
       "description": "Olive-drab waxed field coat, amber scarf, forehead welding goggles, copper-piped backpack with pressure gauge, rubber boots. Palette-matched pixel prototype.",
@@ -66,21 +82,51 @@
       "id": "prop_rover_a",
       "group": "prop",
       "title": "Entity A — Survey Crawler Mk.II",
-      "description": "4-legged autonomous inspection rover built of weathered steel plates, exposed copper wiring, rubber footpads, and glass camera eye with amber LED.",
+      "description": "LOCKED MASTER: 4-legged autonomous inspection rover built of weathered steel plates, exposed copper wiring, rubber footpads, and glass camera eye with amber LED.",
       "path": "/references/candidates/prop_rover_a.png",
       "source": "palette_pixel_prototype",
       "recommended": true,
-      "status": "candidate"
+      "status": "locked"
+    },
+    {
+      "id": "crawler_motion_patrol_strip",
+      "group": "prop",
+      "title": "Survey Crawler — Tripod Gait Strip (Derived)",
+      "description": "Derived from locked Survey Crawler master: 6-frame alternating 4-leg mechanical stride strip.",
+      "path": "/references/locked/crawler_motion_patrol_strip.png",
+      "source": "locked_derivative",
+      "recommended": true,
+      "status": "locked"
+    },
+    {
+      "id": "entity_drone_arc",
+      "group": "prop",
+      "title": "Entity B — Arc-Maintenance Drone (Derived)",
+      "description": "Hovering aluminum quad-rotor drone with twin steel rotors, copper coils, cyan LED eye, and downward arc-welder.",
+      "path": "/references/locked/entity_drone_arc.png",
+      "source": "locked_derivative",
+      "recommended": true,
+      "status": "locked"
     },
     {
       "id": "prop_crate_a",
       "group": "prop",
       "title": "Prop — Oak Supply Crate (Iron Cornered)",
-      "description": "Single oak wood crate with iron corner brackets — ideal 1-click Asset Forge destructible rigid-body target.",
+      "description": "LOCKED MASTER: Single oak wood crate with iron corner brackets — destructible buoyant rigid body.",
       "path": "/references/candidates/prop_crate_a.png",
       "source": "palette_pixel_prototype",
       "recommended": true,
-      "status": "candidate"
+      "status": "locked"
+    },
+    {
+      "id": "prop_minecart_a",
+      "group": "prop",
+      "title": "Prop — Iron & Oak Mining Ore Cart (Derived)",
+      "description": "Derived from locked World Ref A bunker: weathered iron tub, oak side planks, steel axle wheels.",
+      "path": "/references/locked/prop_minecart_a.png",
+      "source": "locked_derivative",
+      "recommended": true,
+      "status": "locked"
     },
     {
       "id": "prop_lantern_a",

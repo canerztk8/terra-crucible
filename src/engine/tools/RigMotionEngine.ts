@@ -1,6 +1,7 @@
+import { PressureField } from '../sim/PressureField';
 import { WORLD_HEIGHT, WORLD_WIDTH, WorldGrid } from '../sim/WorldGrid';
 
-export type RigArchetype = 'kaya' | 'crawler';
+export type RigArchetype = 'kaya' | 'crawler' | 'drone';
 
 export interface RigGaitParams {
   strideLength: number;   // px
@@ -30,6 +31,16 @@ export const DEFAULT_CRAWLER_GAIT: RigGaitParams = {
   cycleSpeed: 0.22,
   verletDamping: 0.92,
   headlightPower: 1.0,
+};
+
+export const DEFAULT_DRONE_GAIT: RigGaitParams = {
+  strideLength: 5.0,
+  stepHeight: 2.5,
+  torsoBob: 2.0,
+  leanAngle: 0.14,
+  cycleSpeed: 0.65,
+  verletDamping: 0.9,
+  headlightPower: 1.25,
 };
 
 export interface RigControlState {
@@ -136,7 +147,12 @@ export class RigMotionEngine {
   ): PixelRigEntity {
     const id = this.nextId++;
     const maskId = 240 + ((id - 1) % 14);
-    const baseGait = archetype === 'kaya' ? DEFAULT_KAYA_GAIT : DEFAULT_CRAWLER_GAIT;
+    const baseGait =
+      archetype === 'kaya'
+        ? DEFAULT_KAYA_GAIT
+        : archetype === 'drone'
+          ? DEFAULT_DRONE_GAIT
+          : DEFAULT_CRAWLER_GAIT;
     const scarf: VerletNode[] = [];
     for (let i = 0; i < 6; i++) {
       scarf.push({ x: x - i * 1.8, y: y - 10, oldX: x - i * 1.8, oldY: y - 10 });
@@ -145,7 +161,12 @@ export class RigMotionEngine {
       id,
       maskId,
       archetype,
-      name: archetype === 'kaya' ? 'Dr. Kaya (Field Engineer)' : 'Survey Crawler Mk.II',
+      name:
+        archetype === 'kaya'
+          ? 'Dr. Kaya (Field Engineer)'
+          : archetype === 'drone'
+            ? 'Arc-Maintenance Drone'
+            : 'Survey Crawler Mk.II',
       x,
       y,
       vx: 0,
@@ -211,9 +232,43 @@ export class RigMotionEngine {
     return startY + 2;
   }
 
+  public sprayMaterialAtAim(grid: WorldGrid, matId: number, count = 4): boolean {
+    if (matId <= 0) return false;
+    const kaya =
+      this.entities.find((e) => e.archetype === 'kaya' && !e.autonomous) ??
+      this.entities.find((e) => e.archetype === 'kaya');
+    if (!kaya) return false;
+
+    const aim = this.controls.aimAngle;
+    const dirX = Math.cos(aim);
+    const dirY = Math.sin(aim);
+    kaya.facing = dirX >= 0 ? 1 : -1;
+    const originX = kaya.x + dirX * 8;
+    const originY = kaya.y - 12 + dirY * 6;
+
+    let spawned = 0;
+    for (let i = 0; i < count; i++) {
+      const jitterX = (grid.fastRand() - 0.5) * 2.2;
+      const jitterY = (grid.fastRand() - 0.5) * 2.2;
+      const sx = Math.round(originX + dirX * (i * 1.4) + jitterX);
+      const sy = Math.round(originY + dirY * (i * 1.4) + jitterY);
+      if (sx < 1 || sx >= WORLD_WIDTH - 1 || sy < 1 || sy >= WORLD_HEIGHT - 1) continue;
+      const idx = sy * WORLD_WIDTH + sx;
+      if (grid.rigidMask[idx] === 0 && grid.matId[idx] === 0) {
+        grid.setCell(sx, sy, matId);
+        grid.vx[idx] = dirX * 2.5 + (grid.fastRand() - 0.5) * 0.4;
+        grid.vy[idx] = dirY * 2.5 - 0.4;
+        grid.markDirty(sx, sy);
+        spawned++;
+      }
+    }
+    return spawned > 0;
+  }
+
   public step(
     grid: WorldGrid,
-    onExplosion?: (x: number, y: number, power: number, heat: number) => void
+    onExplosion?: (x: number, y: number, power: number, heat: number) => void,
+    pressure?: PressureField
   ): void {
     if (this.entities.length === 0) return;
 
@@ -224,6 +279,88 @@ export class RigMotionEngine {
       const e = this.entities[i];
       if (e.health <= 0) {
         toRemove.push(i);
+        continue;
+      }
+
+      if (e.archetype === 'drone') {
+        let moveDir = 0;
+        if (!e.autonomous) {
+          if (this.controls.left) moveDir -= 1;
+          if (this.controls.right) moveDir += 1;
+        } else if (!e.shorted) {
+          e.patrolTimer--;
+          if (e.patrolTimer <= 0) {
+            e.facing = e.facing === 1 ? -1 : 1;
+            e.patrolTimer = 140 + grid.fastRandInt(140);
+          }
+          moveDir = e.facing;
+          if (this.isTerrainSolid(grid, e.x + moveDir * 12, e.y - 5, e.maskId) || e.x < 22 || e.x > WORLD_WIDTH - 22) {
+            e.facing = e.facing === 1 ? -1 : 1;
+            moveDir = e.facing;
+            e.patrolTimer = 110;
+          }
+        }
+        if (moveDir !== 0) e.facing = moveDir > 0 ? 1 : -1;
+
+        e.vx += (moveDir * 1.15 - e.vx) * 0.14;
+
+        // Hazard water/acid immersion crashes the Arc Drone
+        const sampleY = Math.max(0, Math.min(WORLD_HEIGHT - 1, Math.round(e.y - 4)));
+        const sampleX = Math.max(0, Math.min(WORLD_WIDTH - 1, Math.round(e.x)));
+        const fluidMat = grid.matId[sampleY * WORLD_WIDTH + sampleX];
+        if (
+          fluidMat !== 0 &&
+          (grid.registry.isWater[fluidMat] || grid.registry.get(fluidMat).tags.includes('acid'))
+        ) {
+          if (!e.shorted) {
+            e.shorted = true;
+            e.health -= 28;
+            grid.setCell(sampleX, sampleY, grid.registry.getId('arc_spark'), 1450);
+          }
+          e.vx *= 0.85;
+          e.vy *= 0.85;
+        }
+
+        if (!e.shorted) {
+          const groundY = this.findGroundY(grid, e.x, e.y, 44, e.maskId);
+          const targetY = Math.max(24, Math.min(WORLD_HEIGHT - 24, groundY - 26));
+          e.vy += (targetY - e.y) * 0.028 - e.vy * 0.14;
+          e.vy = Math.max(-1.6, Math.min(1.6, e.vy));
+          e.grounded = false;
+          if (pressure && (grid.tickCount & 1) === 0) {
+            pressure.addImpulse(e.x, e.y + 4, 6, 0.28, 0, 1.85);
+          }
+        } else {
+          e.vy += 0.24;
+          const groundY = this.findGroundY(grid, e.x, e.y - 2, 4, e.maskId);
+          if (groundY <= e.y + 1) {
+            e.y = groundY;
+            e.vy = 0;
+            e.grounded = true;
+          }
+        }
+
+        const nextX = e.x + e.vx;
+        if (!this.isTerrainSolid(grid, nextX, e.y - 4, e.maskId)) {
+          e.x = nextX;
+        } else {
+          e.vx = 0;
+        }
+        e.x = Math.max(12, Math.min(WORLD_WIDTH - 12, e.x));
+        const nextY = e.y + e.vy;
+        if (!this.isTerrainSolid(grid, e.x, nextY - (e.vy < 0 ? 8 : 2), e.maskId)) {
+          e.y = nextY;
+        } else {
+          e.vy = 0;
+        }
+        e.y = Math.max(16, Math.min(WORLD_HEIGHT - 4, e.y));
+        e.phase += e.shorted ? 0.04 : e.gait.cycleSpeed;
+
+        this.rasterizeDrone(e, grid);
+        if (e.temp > 260) {
+          e.health -= (e.temp - 260) * 0.02;
+        }
+        if (e.health <= 0) toRemove.push(i);
         continue;
       }
 
@@ -239,7 +376,7 @@ export class RigMotionEngine {
         e.patrolTimer--;
         if (e.patrolTimer <= 0) {
           e.facing = e.facing === 1 ? -1 : 1;
-          e.patrolTimer = 110 + (grid.fastRandInt(120));
+          e.patrolTimer = 110 + grid.fastRandInt(120);
         }
         moveDir = e.facing;
         // Look ahead for step-up wall vs steep cliff
@@ -423,11 +560,12 @@ export class RigMotionEngine {
   private rasterizeKaya(e: PixelRigEntity, grid: WorldGrid): void {
     const reg = grid.registry;
     const clothId = reg.getId('cloth');
-    const steelId = reg.getId('steel');
+    const titaniumId = reg.getId('titanium');
     const rubberId = reg.getId('rubber');
     const brassId = reg.getId('brass');
     const glassId = reg.getId('glass');
     const filamentId = reg.getId('tungsten_filament');
+    const cyanLedId = reg.getId('cyan_led');
     const copperId = reg.getId('copper');
 
     const bob = e.grounded ? Math.abs(Math.sin(e.phase)) * e.gait.torsoBob * Math.min(1, Math.abs(e.vx)) : 0;
@@ -462,43 +600,55 @@ export class RigMotionEngine {
         kneeY: ik.kneeY,
       });
 
-      this.drawPixelSegment(e, grid, hipX, hipY, ik.kneeX, ik.kneeY, steelId, 1);
+      this.drawPixelSegment(e, grid, hipX, hipY, ik.kneeX, ik.kneeY, titaniumId, 1);
       this.drawPixelSegment(e, grid, ik.kneeX, ik.kneeY, ik.footX, ik.footY, rubberId, 1);
       // Boot toe
       this.stampPixel(e, grid, ik.footX + e.facing, ik.footY, rubberId);
     }
 
-    // Torso (Ochre insulated jacket) + Belt copper lantern
+    // Torso (Ochre field parka) + Brass utility belt + Copper telemetry pack
     for (let dy = -6; dy <= 0; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         this.stampPixel(e, grid, hipX + dx + Math.sin(lean) * (-dy * 0.5), hipY + dy, clothId);
       }
     }
     this.stampPixel(e, grid, hipX + e.facing * 2, hipY, brassId);
-    this.stampPixel(e, grid, hipX - e.facing * 2, hipY - 1, copperId);
+    this.stampPixel(e, grid, hipX - e.facing * 2, hipY - 2, copperId);
+    this.stampPixel(e, grid, hipX - e.facing * 2, hipY - 3, titaniumId);
 
     // Verlet scarf
     for (let s = 1; s < e.scarf.length; s++) {
       this.stampPixel(e, grid, e.scarf[s].x, e.scarf[s].y, clothId);
     }
 
-    // Head + Titanium Helmet + Energized Headlamp (real GI light emitter!)
+    // Head + Titanium Dome Helmet + Cyan Visor + Energized Tungsten Headlamp
     for (let dy = -2; dy <= 1; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
-        const mat = dy <= -1 ? steelId : glassId;
+        const mat = dy <= -1 ? titaniumId : glassId;
         this.stampPixel(e, grid, headX + dx, headY + dy, mat);
       }
     }
     const lampCharge = Math.round(Math.min(255, Math.max(0, e.gait.headlightPower * 250)));
+    this.stampPixel(e, grid, headX + e.facing * 2, headY, cyanLedId, Math.round(lampCharge * 0.7));
     this.stampPixel(e, grid, headX + e.facing * 3, headY - 1, filamentId, lampCharge);
     this.stampPixel(e, grid, headX + e.facing * 3, headY, glassId, lampCharge);
 
-    // Brass sampling arm
-    const armAim = e.autonomous ? 0.15 * e.facing : this.controls.aimAngle;
-    const handX = shoulderX + Math.cos(armAim) * 5 * (e.autonomous ? 1 : 1) + (e.autonomous ? e.facing * 4 : 0);
-    const handY = shoulderY + Math.sin(armAim) * 3 + 1;
+    // Brass sampling lance (follows live manual aim when Play Kaya is active)
+    const armAim = e.autonomous ? 0.15 * (e.facing === 1 ? 0 : Math.PI) : this.controls.aimAngle;
+    const handX = e.autonomous
+      ? shoulderX + e.facing * 5
+      : shoulderX + Math.cos(armAim) * 5;
+    const handY = e.autonomous ? shoulderY + 2 : shoulderY + Math.sin(armAim) * 5;
     this.drawPixelSegment(e, grid, shoulderX, shoulderY + 1, handX, handY, clothId);
-    this.drawPixelSegment(e, grid, handX, handY, handX + e.facing * 3, handY, brassId);
+    this.drawPixelSegment(
+      e,
+      grid,
+      handX,
+      handY,
+      handX + (e.autonomous ? e.facing * 3 : Math.cos(armAim) * 3),
+      handY + (e.autonomous ? 0 : Math.sin(armAim) * 3),
+      brassId
+    );
   }
 
   private rasterizeCrawler(e: PixelRigEntity, grid: WorldGrid): void {
@@ -552,5 +702,50 @@ export class RigMotionEngine {
     const ledCharge = e.shorted ? 0 : Math.round(Math.min(255, e.gait.headlightPower * 250));
     this.stampPixel(e, grid, bodyX + e.facing * 7, bodyY - 2, glassId);
     this.stampPixel(e, grid, bodyX + e.facing * 7, bodyY - 1, ledId, ledCharge);
+  }
+
+  private rasterizeDrone(e: PixelRigEntity, grid: WorldGrid): void {
+    const reg = grid.registry;
+    const titaniumId = reg.getId('titanium');
+    const steelId = reg.getId('steel');
+    const brassId = reg.getId('brass');
+    const copperId = reg.getId('copper');
+    const batteryId = reg.getId('battery');
+    const cyanLedId = reg.getId('cyan_led');
+
+    const hoverBob = e.shorted ? 0 : Math.sin(e.phase * 0.45) * e.gait.torsoBob * 0.65;
+    const bx = e.x;
+    const by = e.y - 5 + hoverBob;
+
+    e.debugJoints.hip = { x: bx, y: by };
+    e.debugJoints.head = { x: bx + e.facing * 4, y: by - 1 };
+    e.debugJoints.feet = [];
+
+    // Brushed titanium-steel capsule pod + copper/battery core
+    for (let dy = -3; dy <= 1; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        if (Math.abs(dx) === 4 && (dy === -3 || dy === 1)) continue;
+        let mat = titaniumId;
+        if (dy === 1) mat = brassId;
+        else if (Math.abs(dx) <= 1 && dy >= -2 && dy <= 0) mat = batteryId;
+        else if (Math.abs(dx) === 2 && dy === -1) mat = copperId;
+        this.stampPixel(e, grid, bx + dx, by + dy, mat);
+      }
+    }
+
+    // Twin spinning top rotors
+    const rotorHalfSpan = e.shorted ? 2 : 1 + Math.round(Math.abs(Math.cos(e.phase * 3.8)) * 3.5);
+    for (const side of [-4, 4]) {
+      this.stampPixel(e, grid, bx + side, by - 4, copperId);
+      for (let rx = -rotorHalfSpan; rx <= rotorHalfSpan; rx++) {
+        this.stampPixel(e, grid, bx + side + rx, by - 5, steelId);
+      }
+    }
+
+    // Bottom arc electrode probes + forward Cyan LED eye
+    this.stampPixel(e, grid, bx - 2, by + 2, copperId);
+    this.stampPixel(e, grid, bx + 2, by + 2, copperId);
+    const ledCharge = e.shorted ? 0 : Math.round(Math.min(255, e.gait.headlightPower * 245));
+    this.stampPixel(e, grid, bx + e.facing * 4, by - 1, cyanLedId, ledCharge);
   }
 }

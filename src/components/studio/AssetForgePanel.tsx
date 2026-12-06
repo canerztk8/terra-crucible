@@ -18,11 +18,13 @@ interface AssetForgePanelProps {
 }
 
 const BUILTIN_FORGE_REFS = [
-  { label: 'Oak Crate', name: 'Oak Supply Crate', path: '/references/candidates/prop_crate_a.png' },
-  { label: 'Survey Rover', name: 'Survey Crawler', path: '/references/candidates/prop_rover_a.png' },
+  { label: 'Oak Crate', name: 'Oak Supply Crate', path: '/references/locked/master_prop_crate.png' },
+  { label: 'Survey Rover', name: 'Survey Crawler', path: '/references/locked/master_entity_rover.png' },
+  { label: 'Minecart', name: 'Iron Minecart', path: '/references/locked/prop_minecart_a.png' },
+  { label: 'Arc Drone', name: 'Arc-Maintenance Drone', path: '/references/locked/entity_drone_arc.png' },
   { label: 'Storm Lantern', name: 'Storm Lantern', path: '/references/candidates/prop_lantern_a.png' },
   { label: 'Propane Tank', name: 'Propane Cylinder', path: '/references/candidates/prop_propane_a.png' },
-  { label: 'Dr. Kaya', name: 'Dr. Kaya Statue', path: '/references/candidates/protagonist_ref_a.png' },
+  { label: 'Dr. Kaya', name: 'Dr. Kaya Statue', path: '/references/locked/master_protagonist_kaya.png' },
 ];
 
 export const AssetForgePanel: React.FC<AssetForgePanelProps> = ({
