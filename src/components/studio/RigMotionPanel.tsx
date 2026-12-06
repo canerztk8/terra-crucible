@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, User, Zap, Upload, Download, Play } from 'lucide-react';
 import { SimulationEngine } from '../../engine/sim/SimulationEngine';
+import { WORLD_HEIGHT, WORLD_WIDTH } from '../../engine/sim/WorldGrid';
 import {
   DEFAULT_CRAWLER_GAIT,
   DEFAULT_DRONE_GAIT,
@@ -310,7 +311,13 @@ export const RigMotionPanel: React.FC<RigMotionPanelProps> = ({ sim, onClose }) 
             className="tc-btn primary"
             style={{ justifyContent: 'center', padding: '7px 10px' }}
             onClick={() => {
-              sim.rigs.spawnEntity(archetype, 256, archetype === 'drone' ? 76 : 80, autonomous, gait);
+              sim.rigs.spawnEntity(
+                archetype,
+                Math.round(WORLD_WIDTH * 0.5),
+                Math.round(WORLD_HEIGHT * (archetype === 'drone' ? 0.22 : 0.25)),
+                autonomous,
+                gait
+              );
             }}
           >
             Spawn {archetype === 'kaya' ? 'Dr. Kaya' : archetype === 'drone' ? 'Arc-Maintenance Drone' : 'Survey Crawler Mk.II'} ({sim.rigs.entities.length} active)

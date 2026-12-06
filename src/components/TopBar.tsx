@@ -12,8 +12,10 @@ import {
   Images,
   Layers,
   UserCheck,
+  Map as MapIcon,
 } from 'lucide-react';
 import { PRESET_LIST, PresetId } from '../engine/sim/Presets';
+import { WORLD_HEIGHT, WORLD_WIDTH } from '../engine/sim/WorldGrid';
 import { ViewMode } from '../engine/render/WebGL2Renderer';
 
 export type StudioTab = 'sandbox' | 'asset-forge' | 'rig-motion' | 'element-lab' | 'lighting-lab';
@@ -29,7 +31,7 @@ interface TopBarProps {
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   presetId: PresetId;
-  onPresetChange: (id: PresetId) => void;
+  onOpenWorldSetup: () => void;
   onResetPreset: () => void;
   onClearWorld: () => void;
   onOpenGallery: () => void;
@@ -48,20 +50,23 @@ export const TopBar: React.FC<TopBarProps> = ({
   viewMode,
   onViewModeChange,
   presetId,
-  onPresetChange,
+  onOpenWorldSetup,
   onResetPreset,
   onClearWorld,
   onOpenGallery,
   controlKaya,
   onToggleControlKaya,
 }) => {
+  const activePreset = PRESET_LIST.find((p) => p.id === presetId);
   return (
     <header className="tc-topbar">
       <div className="tc-brand">
         <div className="tc-brand-mark">TC</div>
         <div>
           <h1>Terra Crucible</h1>
-          <div className="tc-brand-sub">512×320 · RADIANCE CASCADES GI</div>
+          <div className="tc-brand-sub">
+            {WORLD_WIDTH}×{WORLD_HEIGHT} · RADIANCE CASCADES GI
+          </div>
         </div>
       </div>
 
@@ -144,24 +149,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           <option value="unlit">Flat Albedo</option>
         </select>
 
-        <select
-          id="select-preset"
-          className="tc-select"
-          value={presetId}
-          onChange={(e) => onPresetChange(e.target.value as PresetId)}
-          title="Load Realistic World Preset"
+        <button
+          id="btn-world-setup"
+          className="tc-btn"
+          onClick={onOpenWorldSetup}
+          title={`Current Map: ${activePreset?.name ?? presetId} — Choose Maps, Backdrops & NPCs`}
         >
-          {PRESET_LIST.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          <MapIcon size={13} /> Maps &amp; BG
+        </button>
 
-        <button id="btn-reset-preset" className="tc-btn" onClick={onResetPreset} title="Reload Preset">
+        <button id="btn-reset-preset" className="tc-btn" onClick={onResetPreset} title="Reload Map">
           <RotateCcw size={13} />
         </button>
-        <button id="btn-clear-world" className="tc-btn danger" onClick={onClearWorld} title="Clear World">
+        <button id="btn-clear-world" className="tc-btn danger" onClick={onClearWorld} title="Clear Canvas">
           <Trash2 size={13} />
         </button>
 

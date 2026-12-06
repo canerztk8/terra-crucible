@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Upload, Sparkles, Box, Stamp, Eye } from 'lucide-react';
 import { SimulationEngine } from '../../engine/sim/SimulationEngine';
+import { WORLD_HEIGHT, WORLD_WIDTH } from '../../engine/sim/WorldGrid';
 import { resolveRefSrc } from '../../data/embeddedRefs';
 import {
   ForgedPixelAsset,
@@ -245,7 +246,7 @@ export const AssetForgePanel: React.FC<AssetForgePanelProps> = ({
             disabled={!asset}
             onClick={() => {
               if (!asset) return;
-              spawnForgedRigidBody(asset, sim, 256, 72);
+              spawnForgedRigidBody(asset, sim, Math.round(WORLD_WIDTH * 0.5), Math.round(WORLD_HEIGHT * 0.22));
               setStatusMsg(`Spawned "${asset.name}" as Destructible Rigid Body!`);
             }}
           >
@@ -258,7 +259,7 @@ export const AssetForgePanel: React.FC<AssetForgePanelProps> = ({
             disabled={!asset}
             onClick={() => {
               if (!asset) return;
-              stampForgedTerrain(asset, sim, 256, 130);
+              stampForgedTerrain(asset, sim, Math.round(WORLD_WIDTH * 0.5), Math.round(WORLD_HEIGHT * 0.4));
               setStatusMsg(`Stamped "${asset.name}" directly into Cellular Grid!`);
             }}
           >

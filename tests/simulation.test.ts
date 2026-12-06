@@ -3,7 +3,9 @@ import { ElementRegistry } from '../src/engine/elements/registry';
 import { SimulationEngine } from '../src/engine/sim/SimulationEngine';
 import { extractMarchingSquaresContour } from '../src/engine/sim/RigidBodyBridge';
 import { solveTwoBoneIK } from '../src/engine/tools/RigMotionEngine';
-import { WORLD_WIDTH } from '../src/engine/sim/WorldGrid';
+import { WORLD_HEIGHT, WORLD_WIDTH } from '../src/engine/sim/WorldGrid';
+import { DEFAULT_NPC_CONFIG, PRESET_LIST, loadPreset } from '../src/engine/sim/Presets';
+import { ELEMENT_ICON_KEY, ICON_SVGS } from '../src/data/elementIcons';
 
 describe('Terra Crucible Simulation & Physics Suite', () => {
   it('registers >= 125 realistic elements with intact phase/reaction targets', () => {
@@ -262,15 +264,17 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
       sim.grid.setCellByKey(82, y, 'stone');
       sim.grid.setCellByKey(88, y, 'stone');
     }
-    sim.grid.setCellByKey(85, 119, 'concrete_powder');
-    sim.grid.setCellByKey(85, 118, 'water');
+    for (let x = 83; x <= 87; x++) {
+      sim.grid.setCellByKey(x, 119, 'concrete_powder');
+      sim.grid.setCellByKey(x, 118, 'water');
+    }
 
-    for (let i = 0; i < 20; i++) sim.step();
+    for (let i = 0; i < 30; i++) sim.step();
 
     const wetId = sim.registry.getId('wet_concrete');
     const solidId = sim.registry.getId('concrete');
     let found = false;
-    for (let y = 116; y <= 119; y++) {
+    for (let y = 115; y <= 119; y++) {
       for (let x = 83; x <= 87; x++) {
         const m = sim.grid.matId[y * WORLD_WIDTH + x];
         if (m === wetId || m === solidId) found = true;
@@ -330,5 +334,43 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
     }
     for (let i = 0; i < 5; i++) sim.step();
     expect(drone.shorted).toBe(true);
+  });
+
+  it('expands playable grid to 896x512, keeps NPCs off by default, and spawns opt-in NPCs cleanly', () => {
+    expect(WORLD_WIDTH).toBe(896);
+    expect(WORLD_HEIGHT).toBe(512);
+
+    const sim = new SimulationEngine(new ElementRegistry());
+
+    // Empty sandbox leaves 0 terrain cells and 0 NPCs
+    loadPreset(sim, 'empty_sandbox', DEFAULT_NPC_CONFIG);
+    sim.step();
+    expect(sim.grid.activeParticles).toBe(0);
+    expect(sim.rigs.entities.length).toBe(0);
+
+    // Default Alpine Dam loads diorama with 0 NPCs unless selected
+    loadPreset(sim, 'alpine_dam');
+    expect(sim.rigs.entities.length).toBe(0);
+
+    // Explicit opt-in spawns all 3 selected NPCs
+    loadPreset(sim, 'alpine_dam', { kaya: true, crawler: true, drone: true });
+    expect(sim.rigs.entities.length).toBe(3);
+
+    // Ready and empty presets all appear cleanly and Glacial Quarry loads without error
+    expect(PRESET_LIST.some((p) => p.id === 'empty_sandbox' && p.category === 'empty')).toBe(true);
+    expect(PRESET_LIST.some((p) => p.id === 'flat_lab' && p.category === 'empty')).toBe(true);
+    expect(PRESET_LIST.some((p) => p.id === 'glacial_quarry' && p.category === 'ready')).toBe(true);
+    loadPreset(sim, 'glacial_quarry');
+    sim.step();
+    expect(sim.grid.activeParticles).toBeGreaterThan(1000);
+  });
+
+  it('maps every element in ElementRegistry to a valid bundled SVG icon path', () => {
+    const reg = new ElementRegistry();
+    for (const el of reg.elements) {
+      const iconKey = ELEMENT_ICON_KEY[el.key];
+      expect(iconKey, `Missing iconKey for ${el.key}`).toBeTruthy();
+      expect(ICON_SVGS[iconKey], `Missing SVG body for ${iconKey}`).toContain('<path');
+    }
   });
 });

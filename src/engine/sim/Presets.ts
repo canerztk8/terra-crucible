@@ -1,20 +1,37 @@
+import { BackdropId } from '../render/WebGL2Renderer';
 import { SimulationEngine } from './SimulationEngine';
 import { WORLD_HEIGHT, WORLD_WIDTH } from './WorldGrid';
 
 export type PresetId =
+  | 'empty_sandbox'
+  | 'flat_lab'
   | 'alpine_dam'
   | 'geothermal_caldera'
   | 'chemistry_foundry'
   | 'electronics_lab'
-  | 'clean_crucible';
+  | 'glacial_quarry';
+
+export interface NpcSpawnConfig {
+  kaya: boolean;
+  crawler: boolean;
+  drone: boolean;
+}
+
+export const DEFAULT_NPC_CONFIG: NpcSpawnConfig = {
+  kaya: false,
+  crawler: false,
+  drone: false,
+};
 
 export interface PresetMeta {
   id: PresetId;
   name: string;
+  category: 'empty' | 'ready';
   subtitle: string;
   sunAngle: number;
   skyIntensity: number;
   ambientFloor: number;
+  backdrop: BackdropId;
   bounceStrength?: number;
   bloomIntensity?: number;
 }
@@ -22,57 +39,90 @@ export interface PresetMeta {
 export const PRESET_LIST: PresetMeta[] = [
   {
     id: 'alpine_dam',
-    name: 'Alpine Watershed & Hydro Lab',
+    name: 'Alpine Watershed & Hydro Dam',
+    category: 'ready',
     subtitle: 'Sunlit concrete dam, spillway turbine, minecart tunnel, and magma cavern below',
     sunAngle: 0.36,
     skyIntensity: 1.05,
     ambientFloor: 0.045,
+    backdrop: 'alpine_golden',
     bounceStrength: 0.52,
     bloomIntensity: 0.55,
   },
   {
+    id: 'empty_sandbox',
+    name: 'Empty Sandbox (Open Void)',
+    category: 'empty',
+    subtitle: 'Completely blank 896×512 physics grid ready for freeform building',
+    sunAngle: 0.85,
+    skyIntensity: 0.85,
+    ambientFloor: 0.06,
+    backdrop: 'lab_grid',
+  },
+  {
+    id: 'flat_lab',
+    name: 'Flat Lab Floor (Testbed)',
+    category: 'empty',
+    subtitle: 'Clean flat granite & soil horizon floor for experiments and Asset Forge tests',
+    sunAngle: 0.92,
+    skyIntensity: 0.88,
+    ambientFloor: 0.055,
+    backdrop: 'overcast_highland',
+  },
+  {
     id: 'geothermal_caldera',
     name: 'Geothermal Caldera & Aquifer',
+    category: 'ready',
     subtitle: 'Pressurized magma vents beneath limestone strata and deep groundwater',
     sunAngle: 1.15,
     skyIntensity: 0.55,
     ambientFloor: 0.035,
+    backdrop: 'deep_cavern',
   },
   {
     id: 'chemistry_foundry',
     name: 'Chemistry & Metallurgy Foundry',
-    subtitle: 'Firebrick furnace, thermite crucible, acid test vats, and propane canisters',
+    category: 'ready',
+    subtitle: 'Firebrick blast furnace, thermite crucible, acid glass vats, and propane canisters',
     sunAngle: 0.95,
-    skyIntensity: 0.65,
-    ambientFloor: 0.045,
+    skyIntensity: 0.68,
+    ambientFloor: 0.05,
+    backdrop: 'lab_grid',
   },
   {
     id: 'electronics_lab',
     name: 'High-Voltage & Electrolysis Lab',
-    subtitle: 'Live DC battery circuits, LEDs, thermistors, spark gap, and brine electrolysis',
+    category: 'ready',
+    subtitle: 'Live DC circuits, LEDs, thermistors, spark gap, and saltwater electrolysis',
     sunAngle: 1.85,
-    skyIntensity: 0.25,
+    skyIntensity: 0.28,
     ambientFloor: 0.03,
+    backdrop: 'night_observatory',
   },
   {
-    id: 'clean_crucible',
-    name: 'Clean Scientific Crucible',
-    subtitle: 'Open basalt test chamber ready for freeform elements and studio imports',
-    sunAngle: 0.85,
-    skyIntensity: 0.85,
-    ambientFloor: 0.06,
+    id: 'glacial_quarry',
+    name: 'Glacial Canyon & Ore Quarry',
+    category: 'ready',
+    subtitle: 'Alpine ice glacier shelf, iron/copper/coal quarry terraces, and geothermal pocket',
+    sunAngle: 0.62,
+    skyIntensity: 0.96,
+    ambientFloor: 0.05,
+    backdrop: 'overcast_highland',
   },
 ];
 
+const sx = (v: number): number => Math.round((v / 512) * WORLD_WIDTH);
+const sy = (v: number): number => Math.round((v / 320) * WORLD_HEIGHT);
+
 function hashNoise(x: number, seed = 1337): number {
-  let n = Math.sin(x * 12.9898 + seed * 78.233) * 43758.5453;
+  const n = Math.sin(x * 12.9898 + seed * 78.233) * 43758.5453;
   return n - Math.floor(n);
 }
 
 function fbm1D(x: number, seed = 42): number {
   let val = 0;
   let amp = 0.5;
-  let freq = 0.015;
+  let freq = 0.011;
   for (let o = 0; o < 4; o++) {
     const xi = Math.floor(x * freq);
     const xf = x * freq - xi;
@@ -131,13 +181,13 @@ function fillCircle(
 }
 
 function drawPineTree(sim: SimulationEngine, baseX: number, baseY: number, height: number): void {
-  const trunkH = Math.max(6, Math.round(height * 0.42));
-  fillRect(sim, baseX - 1, baseY - trunkH, baseX + 1, baseY, 'pine_wood');
+  const trunkH = Math.max(8, Math.round(height * 0.42));
+  fillRect(sim, baseX - 2, baseY - trunkH, baseX + 2, baseY, 'pine_wood');
   const leafId = sim.registry.getId('leaf');
   const tiers = 4;
   for (let t = 0; t < tiers; t++) {
-    const ty = baseY - trunkH + 2 - t * Math.round(height * 0.16);
-    const halfW = Math.max(2, Math.round((tiers - t) * 2.6 + 1));
+    const ty = baseY - trunkH + 3 - t * Math.round(height * 0.16);
+    const halfW = Math.max(3, Math.round((tiers - t) * 3.4 + 2));
     for (let row = 0; row <= halfW; row++) {
       const span = halfW - row;
       for (let dx = -span; dx <= span; dx++) {
@@ -153,7 +203,7 @@ function drawPineTree(sim: SimulationEngine, baseX: number, baseY: number, heigh
   }
 }
 
-function spawnOakCrate(sim: SimulationEngine, x: number, y: number, size = 14): void {
+function spawnOakCrate(sim: SimulationEngine, x: number, y: number, size = 16): void {
   const woodId = sim.registry.getId('oak_wood');
   const ironId = sim.registry.getId('iron');
   const data = new Uint16Array(size * size);
@@ -169,8 +219,8 @@ function spawnOakCrate(sim: SimulationEngine, x: number, y: number, size = 14): 
 }
 
 function spawnMinecart(sim: SimulationEngine, x: number, y: number): void {
-  const w = 16;
-  const h = 10;
+  const w = 18;
+  const h = 11;
   const ironId = sim.registry.getId('iron');
   const steelId = sim.registry.getId('steel');
   const woodId = sim.registry.getId('oak_wood');
@@ -178,17 +228,16 @@ function spawnMinecart(sim: SimulationEngine, x: number, y: number): void {
   const data = new Uint16Array(w * h);
   for (let py = 0; py < h; py++) {
     for (let px = 0; px < w; px++) {
-      // Hopper walls & riveted body
-      if (py >= 2 && py <= 6) {
-        if (px === 0 || px === w - 1 || py === 6 || px === 1 || px === w - 2) {
+      if (py >= 2 && py <= 7) {
+        if (px === 0 || px === w - 1 || py === 7 || px === 1 || px === w - 2) {
           data[py * w + px] = px === 0 || px === w - 1 ? woodId : ironId;
-        } else if (py >= 3 && py <= 5 && px >= 3 && px <= w - 4) {
+        } else if (py >= 3 && py <= 6 && px >= 3 && px <= w - 4) {
           data[py * w + px] = py === 3 ? coalId : ironId;
         }
       } else if (py === 1 && px >= 4 && px <= w - 5) {
         data[py * w + px] = coalId;
-      } else if (py >= 7 && ((px >= 2 && px <= 4) || (px >= w - 5 && px <= w - 3))) {
-        data[py * w + px] = py === 8 && (px === 3 || px === w - 4) ? steelId : ironId;
+      } else if (py >= 8 && ((px >= 2 && px <= 5) || (px >= w - 6 && px <= w - 3))) {
+        data[py * w + px] = py === 9 && (px === 3 || px === w - 5) ? steelId : ironId;
       }
     }
   }
@@ -196,8 +245,8 @@ function spawnMinecart(sim: SimulationEngine, x: number, y: number): void {
 }
 
 function spawnPropaneCanister(sim: SimulationEngine, x: number, y: number): void {
-  const w = 9;
-  const h = 14;
+  const w = 10;
+  const h = 16;
   const steelId = sim.registry.getId('steel');
   const brassId = sim.registry.getId('brass');
   const propaneId = sim.registry.getId('propane');
@@ -205,7 +254,7 @@ function spawnPropaneCanister(sim: SimulationEngine, x: number, y: number): void
   for (let py = 0; py < h; py++) {
     for (let px = 0; px < w; px++) {
       if (py <= 1) {
-        if (px >= 3 && px <= 5) data[py * w + px] = brassId;
+        if (px >= 3 && px <= 6) data[py * w + px] = brassId;
       } else if (py === 2 || py === h - 1 || px === 0 || px === w - 1) {
         data[py * w + px] = steelId;
       } else {
@@ -216,183 +265,245 @@ function spawnPropaneCanister(sim: SimulationEngine, x: number, y: number): void
   sim.rigidBodies.addBody('Propane Cylinder', w, h, data, x, y, sim.registry);
 }
 
-export function loadPreset(sim: SimulationEngine, id: PresetId): PresetMeta {
+export function applyNpcConfig(
+  sim: SimulationEngine,
+  id: PresetId,
+  npcConfig: NpcSpawnConfig
+): void {
+  sim.rigs.clear(sim.grid);
+  if (!npcConfig.kaya && !npcConfig.crawler && !npcConfig.drone) return;
+
+  if (id === 'alpine_dam') {
+    if (npcConfig.kaya) sim.rigs.spawnEntity('kaya', sx(72), sy(134), true);
+    if (npcConfig.crawler) sim.rigs.spawnEntity('crawler', sx(356), sy(270), true);
+    if (npcConfig.drone) sim.rigs.spawnEntity('drone', sx(208), sy(86), true);
+  } else if (id === 'electronics_lab') {
+    if (npcConfig.kaya) sim.rigs.spawnEntity('kaya', sx(105), sy(256), true);
+    if (npcConfig.crawler) sim.rigs.spawnEntity('crawler', sx(360), sy(256), true);
+    if (npcConfig.drone) sim.rigs.spawnEntity('drone', sx(256), sy(110), true);
+  } else if (id === 'chemistry_foundry') {
+    if (npcConfig.kaya) sim.rigs.spawnEntity('kaya', sx(24), sy(250), true);
+    if (npcConfig.crawler) sim.rigs.spawnEntity('crawler', sx(292), sy(250), true);
+    if (npcConfig.drone) sim.rigs.spawnEntity('drone', sx(256), sy(120), true);
+  } else if (id === 'glacial_quarry') {
+    if (npcConfig.kaya) sim.rigs.spawnEntity('kaya', sx(285), sy(168), true);
+    if (npcConfig.crawler) sim.rigs.spawnEntity('crawler', sx(365), sy(185), true);
+    if (npcConfig.drone) sim.rigs.spawnEntity('drone', sx(220), sy(100), true);
+  } else {
+    const groundY = id === 'empty_sandbox' ? WORLD_HEIGHT - 40 : WORLD_HEIGHT - 64;
+    if (npcConfig.kaya) sim.rigs.spawnEntity('kaya', Math.round(WORLD_WIDTH * 0.42), groundY, true);
+    if (npcConfig.crawler) sim.rigs.spawnEntity('crawler', Math.round(WORLD_WIDTH * 0.58), groundY, true);
+    if (npcConfig.drone) sim.rigs.spawnEntity('drone', Math.round(WORLD_WIDTH * 0.5), Math.round(WORLD_HEIGHT * 0.35), true);
+  }
+}
+
+export function loadPreset(
+  sim: SimulationEngine,
+  id: PresetId,
+  npcConfig: NpcSpawnConfig = DEFAULT_NPC_CONFIG
+): PresetMeta {
   sim.clearAll();
   const meta = PRESET_LIST.find((p) => p.id === id) ?? PRESET_LIST[0];
 
-  // Bedrock floor across all scenes
-  fillRect(sim, 0, WORLD_HEIGHT - 6, WORLD_WIDTH - 1, WORLD_HEIGHT - 1, 'bedrock');
+  if (id === 'empty_sandbox') {
+    applyNpcConfig(sim, id, npcConfig);
+    sim.grid.markAllDirty();
+    return meta;
+  }
 
-  if (id === 'alpine_dam') {
-    // 1. Stratified alpine topography + concrete hydro dam + deep underground caverns
+  // Bedrock base floor across non-empty scenes
+  fillRect(sim, 0, WORLD_HEIGHT - 8, WORLD_WIDTH - 1, WORLD_HEIGHT - 1, 'bedrock');
+
+  if (id === 'flat_lab') {
+    fillRect(sim, 0, WORLD_HEIGHT - 48, WORLD_WIDTH - 1, WORLD_HEIGHT - 9, 'granite');
+    fillRect(sim, 0, WORLD_HEIGHT - 54, WORLD_WIDTH - 1, WORLD_HEIGHT - 49, 'soil');
+    fillRect(sim, 0, WORLD_HEIGHT - 55, WORLD_WIDTH - 1, WORLD_HEIGHT - 55, 'grass');
+  } else if (id === 'alpine_dam') {
+    // 1. Stratified alpine topography across 896x512 + concrete hydro dam + underground caverns
     for (let x = 0; x < WORLD_WIDTH; x++) {
       const n = fbm1D(x, 101);
-      // Terrain drops in center-left for riverbed basin, rises to reservoir plateau on right
-      let surfaceY = 146 + (n - 0.5) * 28;
-      if (x > 130 && x < 245) surfaceY = 166 + (n - 0.5) * 10; // lake basin
-      if (x >= 245 && x < 286) surfaceY = 122; // dam terrace
-      if (x >= 286) surfaceY = 136 + (n - 0.5) * 14; // upper right reservoir bed
+      let surfaceY = sy(146) + (n - 0.5) * 44;
+      if (x > sx(130) && x < sx(245)) surfaceY = sy(166) + (n - 0.5) * 16;
+      if (x >= sx(245) && x < sx(286)) surfaceY = sy(122);
+      if (x >= sx(286)) surfaceY = sy(136) + (n - 0.5) * 22;
 
-      for (let y = Math.round(surfaceY); y < WORLD_HEIGHT - 6; y++) {
+      for (let y = Math.round(surfaceY); y < WORLD_HEIGHT - 8; y++) {
         const depth = y - surfaceY;
         let mat = 'granite';
-        if (depth < 4 && x < 240) mat = 'soil';
-        else if (depth < 14 && x > 120 && x < 250) mat = 'sand';
-        else if (y > 200 + Math.round((n - 0.5) * 20)) mat = 'basalt';
-        else if (depth > 18 && n > 0.55) mat = 'stone';
+        if (depth < 6 && x < sx(240)) mat = 'soil';
+        else if (depth < 22 && x > sx(120) && x < sx(250)) mat = 'sand';
+        else if (y > sy(200) + Math.round((n - 0.5) * 30)) mat = 'basalt';
+        else if (depth > 28 && n > 0.55) mat = 'stone';
         sim.grid.setCellByKey(x, y, mat);
       }
-      // Grass on top of exposed soil
-      if (x < 126 && Math.round(surfaceY) > 10) {
+      if (x < sx(126) && Math.round(surfaceY) > 12) {
         sim.grid.setCellByKey(x, Math.round(surfaceY) - 1, 'grass');
       }
     }
 
-    // 2. Carve deep subterranean geothermal & miner bunker caverns
-    fillCircle(sim, 145, 256, 44, 'air');
-    fillCircle(sim, 185, 252, 34, 'air');
-    fillCircle(sim, 112, 260, 26, 'air');
-    fillCircle(sim, 365, 248, 42, 'air');
-    fillCircle(sim, 408, 252, 32, 'air');
-    // Connect caverns with low tunnel
-    fillRect(sim, 210, 252, 330, 272, 'air');
+    // 2. Subterranean geothermal dome & miner bunker caverns
+    fillCircle(sim, sx(145), sy(256), sx(44), 'air');
+    fillCircle(sim, sx(185), sy(252), sx(34), 'air');
+    fillCircle(sim, sx(112), sy(260), sx(26), 'air');
+    fillCircle(sim, sx(365), sy(248), sx(42), 'air');
+    fillCircle(sim, sx(408), sy(252), sx(32), 'air');
+    fillRect(sim, sx(210), sy(252), sx(330), sy(272), 'air');
 
-    // Molten magma pool inside left basalt cavern + active geothermal magma_vent veins
-    fillCircle(sim, 146, 274, 24, 'magma', 1420);
-    fillRect(sim, 118, 274, 178, 294, 'magma', 1420);
-    fillRect(sim, 138, 294, 152, 298, 'magma_vent', 1450);
-    fillRect(sim, 168, 290, 174, 294, 'magma_vent', 1450);
-    for (let x = 114; x <= 182; x++) {
-      for (let y = 264; y <= 298; y++) {
+    // Geothermal magma pool + vents inside left cavern
+    fillCircle(sim, sx(146), sy(274), sx(24), 'magma', 1420);
+    fillRect(sim, sx(118), sy(274), sx(178), sy(294), 'magma', 1420);
+    fillRect(sim, sx(138), sy(294), sx(152), sy(298), 'magma_vent', 1450);
+    fillRect(sim, sx(168), sy(290), sx(174), sy(294), 'magma_vent', 1450);
+    for (let x = sx(114); x <= sx(182); x++) {
+      for (let y = sy(264); y <= sy(298); y++) {
         const m = sim.grid.matId[y * WORLD_WIDTH + x];
         if (m === sim.registry.getId('basalt')) sim.grid.temp[y * WORLD_WIDTH + x] = 780;
       }
     }
-    fillRect(sim, 134, 266, 160, 270, 'fire', 1100);
+    fillRect(sim, sx(134), sy(266), sx(160), sy(270), 'fire', 1100);
 
     // Timber bunker framing + battery + hanging lamp_copper + tungsten filament
-    fillRect(sim, 342, 218, 345, 282, 'oak_wood');
-    fillRect(sim, 425, 218, 428, 282, 'oak_wood');
-    fillRect(sim, 340, 215, 430, 218, 'oak_wood');
-    fillRect(sim, 382, 218, 385, 223, 'copper_wire');
-    fillRect(sim, 380, 224, 387, 227, 'lamp_copper');
-    fillRect(sim, 381, 227, 386, 229, 'tungsten_filament');
-    fillRect(sim, 368, 212, 376, 215, 'battery');
-    fillRect(sim, 376, 214, 385, 217, 'copper_wire');
+    fillRect(sim, sx(342), sy(218), sx(345), sy(282), 'oak_wood');
+    fillRect(sim, sx(425), sy(218), sx(428), sy(282), 'oak_wood');
+    fillRect(sim, sx(340), sy(215), sx(430), sy(218), 'oak_wood');
+    fillRect(sim, sx(382), sy(218), sx(385), sy(223), 'copper_wire');
+    fillRect(sim, sx(380), sy(224), sx(387), sy(227), 'lamp_copper');
+    fillRect(sim, sx(381), sy(227), sx(386), sy(229), 'tungsten_filament');
+    fillRect(sim, sx(368), sy(212), sx(376), sy(215), 'battery');
+    fillRect(sim, sx(376), sy(214), sx(385), sy(217), 'copper_wire');
 
-    // 3. Concrete Hydro Dam + Alpine Spring Source + Spillway Turbine + Crest Solar Beacon
-    fillRect(sim, 248, 102, 276, 182, 'concrete');
-    fillRect(sim, 262, 182, 286, 198, 'concrete');
-    // Continuous alpine spring feeding upper reservoir & overflow drain at lower river lip
-    fillRect(sim, 494, 102, 502, 105, 'water_source');
-    fillRect(sim, 135, 151, 137, 154, 'drain_grate');
-    // Spillway hydro turbine wired into dam crest cyan beacon
-    fillRect(sim, 244, 122, 247, 126, 'wind_turbine');
-    fillRect(sim, 248, 123, 256, 124, 'insulated_wire');
-    fillRect(sim, 255, 102, 256, 123, 'insulated_wire');
-    fillRect(sim, 254, 98, 257, 101, 'cyan_led');
-    // Unoccluded dam crest solar array wired to amber crest lantern
-    fillRect(sim, 264, 100, 274, 101, 'solar_cell');
-    fillRect(sim, 261, 101, 264, 101, 'insulated_wire');
-    fillRect(sim, 259, 98, 261, 101, 'lamp_copper');
-    // Upper reservoir water held behind dam
-    fillRect(sim, 277, 110, WORLD_WIDTH - 2, 138, 'water');
-    // Lower river lagoon
-    fillRect(sim, 136, 150, 247, 172, 'water');
-    // Gentle spillway trickle
-    fillRect(sim, 246, 106, 247, 148, 'water');
+    // 3. Concrete Hydro Dam + Alpine Spring + Spillway Turbine + Solar Array
+    fillRect(sim, sx(248), sy(102), sx(276), sy(182), 'concrete');
+    fillRect(sim, sx(262), sy(182), sx(286), sy(198), 'concrete');
+    fillRect(sim, sx(494), sy(102), sx(502), sy(105), 'water_source');
+    fillRect(sim, sx(135), sy(151), sx(137), sy(154), 'drain_grate');
+
+    fillRect(sim, sx(244), sy(122), sx(247), sy(126), 'wind_turbine');
+    fillRect(sim, sx(248), sy(123), sx(256), sy(124), 'insulated_wire');
+    fillRect(sim, sx(255), sy(102), sx(256), sy(123), 'insulated_wire');
+    fillRect(sim, sx(254), sy(98), sx(257), sy(101), 'cyan_led');
+
+    fillRect(sim, sx(264), sy(100), sx(274), sy(101), 'solar_cell');
+    fillRect(sim, sx(261), sy(101), sx(264), sy(101), 'insulated_wire');
+    fillRect(sim, sx(259), sy(98), sx(261), sy(101), 'lamp_copper');
+
+    fillRect(sim, sx(277), sy(110), WORLD_WIDTH - 2, sy(138), 'water');
+    fillRect(sim, sx(136), sy(150), sx(247), sy(172), 'water');
+    fillRect(sim, sx(246), sy(106), sx(247), sy(148), 'water');
 
     // 4. Pine forest on left watershed hill
-    drawPineTree(sim, 34, 142, 34);
-    drawPineTree(sim, 58, 146, 28);
-    drawPineTree(sim, 88, 140, 38);
+    drawPineTree(sim, sx(34), sy(142), 54);
+    drawPineTree(sim, sx(60), sy(146), 46);
+    drawPineTree(sim, sx(90), sy(140), 62);
 
-    // 5. Destructible Rigid Bodies (Crates & Minecart) & Articulated Pixel Entities
-    spawnOakCrate(sim, 116, 132, 14);
-    spawnOakCrate(sim, 225, 136, 12);
-    spawnMinecart(sim, 386, 272);
-    sim.rigs.spawnEntity('kaya', 72, 136, true);
-    sim.rigs.spawnEntity('crawler', 356, 272, true);
-    sim.rigs.spawnEntity('drone', 208, 88, true);
+    // 5. Destructible Rigid Bodies (Crates & Minecart)
+    spawnOakCrate(sim, sx(116), sy(132), 18);
+    spawnOakCrate(sim, sx(225), sy(136), 16);
+    spawnMinecart(sim, sx(386), sy(272));
   } else if (id === 'geothermal_caldera') {
     for (let x = 0; x < WORLD_WIDTH; x++) {
       const n = fbm1D(x, 202);
-      const topY = 104 + Math.sin(x * 0.025) * 18 + (n - 0.5) * 20;
-      for (let y = Math.round(topY); y < WORLD_HEIGHT - 6; y++) {
-        const mat = y < 170 ? 'limestone' : 'basalt';
+      const topY = sy(104) + Math.sin(x * 0.015) * 28 + (n - 0.5) * 32;
+      for (let y = Math.round(topY); y < WORLD_HEIGHT - 8; y++) {
+        const mat = y < sy(170) ? 'limestone' : 'basalt';
         sim.grid.setCellByKey(x, y, mat);
       }
     }
-    // Limestone aquifer pocket above thin caprock
-    fillCircle(sim, 256, 142, 48, 'air');
-    fillRect(sim, 170, 136, 342, 168, 'water');
-    // Deep magma chamber directly underneath thin basalt/limestone bridge
-    fillCircle(sim, 256, 248, 56, 'air');
-    fillRect(sim, 165, 248, 347, 294, 'magma', 1350);
-    // Sulfur vents on flanks
-    fillCircle(sim, 140, 122, 10, 'sulfur');
-    fillCircle(sim, 372, 122, 10, 'sulfur');
-    fillRect(sim, 142, 102, 145, 114, 'fire', 850);
+    fillCircle(sim, sx(256), sy(142), sx(54), 'air');
+    fillRect(sim, sx(165), sy(136), sx(347), sy(168), 'water');
+    fillCircle(sim, sx(256), sy(248), sx(64), 'air');
+    fillRect(sim, sx(160), sy(248), sx(352), sy(296), 'magma', 1350);
+    fillRect(sim, sx(236), sy(294), sx(276), sy(300), 'magma_vent', 1450);
+    fillCircle(sim, sx(140), sy(122), 16, 'sulfur');
+    fillCircle(sim, sx(372), sy(122), 16, 'sulfur');
+    fillRect(sim, sx(142), sy(102), sx(145), sy(114), 'fire', 850);
   } else if (id === 'chemistry_foundry') {
-    // Ground floor
-    fillRect(sim, 0, 268, WORLD_WIDTH - 1, WORLD_HEIGHT - 7, 'concrete');
-    // Left: Firebrick Blast Furnace with coal + iron + sand
-    fillRect(sim, 46, 170, 56, 267, 'firebrick');
-    fillRect(sim, 136, 170, 146, 267, 'firebrick');
-    fillRect(sim, 46, 258, 146, 267, 'firebrick');
-    fillRect(sim, 58, 228, 134, 257, 'coal');
-    fillRect(sim, 64, 214, 128, 226, 'iron');
-    fillRect(sim, 70, 202, 122, 212, 'sand');
-    fillRect(sim, 88, 242, 104, 250, 'fire', 1100);
-    // Center: Glass Acid & Alkali Vats
-    fillRect(sim, 190, 196, 194, 267, 'glass');
-    fillRect(sim, 266, 196, 270, 267, 'glass');
-    fillRect(sim, 190, 263, 270, 267, 'glass');
-    fillRect(sim, 196, 222, 264, 262, 'hcl');
-    fillRect(sim, 212, 200, 248, 218, 'limestone');
-    // Right: Thermite crucible + Sodium over water + Propane cylinders
-    fillRect(sim, 310, 210, 315, 267, 'firebrick');
-    fillRect(sim, 375, 210, 380, 267, 'firebrick');
-    fillRect(sim, 310, 262, 380, 267, 'firebrick');
-    fillRect(sim, 318, 232, 372, 261, 'thermite');
-    fillRect(sim, 338, 224, 352, 231, 'magnesium');
+    fillRect(sim, 0, sy(268), WORLD_WIDTH - 1, WORLD_HEIGHT - 9, 'concrete');
+    fillRect(sim, sx(46), sy(170), sx(56), sy(267), 'firebrick');
+    fillRect(sim, sx(136), sy(170), sx(146), sy(267), 'firebrick');
+    fillRect(sim, sx(46), sy(258), sx(146), sy(267), 'firebrick');
+    fillRect(sim, sx(58), sy(228), sx(134), sy(257), 'coal');
+    fillRect(sim, sx(64), sy(214), sx(128), sy(226), 'iron');
+    fillRect(sim, sx(70), sy(202), sx(122), sy(212), 'sand');
+    fillRect(sim, sx(88), sy(242), sx(104), sy(250), 'fire', 1100);
 
-    fillRect(sim, 412, 196, 416, 267, 'glass');
-    fillRect(sim, 480, 196, 484, 267, 'glass');
-    fillRect(sim, 418, 228, 478, 266, 'water');
-    spawnPropaneCanister(sim, 168, 245);
-    spawnOakCrate(sim, 290, 245, 14);
+    fillRect(sim, sx(190), sy(196), sx(194), sy(267), 'glass');
+    fillRect(sim, sx(266), sy(196), sx(270), sy(267), 'glass');
+    fillRect(sim, sx(190), sy(263), sx(270), sy(267), 'glass');
+    fillRect(sim, sx(196), sy(222), sx(264), sy(262), 'hcl');
+    fillRect(sim, sx(212), sy(200), sx(248), sy(218), 'limestone');
+
+    fillRect(sim, sx(310), sy(210), sx(315), sy(267), 'firebrick');
+    fillRect(sim, sx(375), sy(210), sx(380), sy(267), 'firebrick');
+    fillRect(sim, sx(310), sy(262), sx(380), sy(267), 'firebrick');
+    fillRect(sim, sx(318), sy(232), sx(372), sy(261), 'thermite');
+    fillRect(sim, sx(338), sy(224), sx(352), sy(231), 'magnesium');
+
+    fillRect(sim, sx(412), sy(196), sx(416), sy(267), 'glass');
+    fillRect(sim, sx(480), sy(196), sx(484), sy(267), 'glass');
+    fillRect(sim, sx(418), sy(228), sx(478), sy(266), 'water');
+    spawnPropaneCanister(sim, sx(168), sy(245));
+    spawnOakCrate(sim, sx(290), sy(245), 18);
   } else if (id === 'electronics_lab') {
-    fillRect(sim, 0, 276, WORLD_WIDTH - 1, WORLD_HEIGHT - 7, 'basalt');
-    // Circuit 1: Battery -> Copper Wire -> Amber LED + Cyan LED + Red LED + Tungsten Lamp
-    fillRect(sim, 48, 118, 66, 134, 'battery');
-    fillRect(sim, 66, 124, 240, 127, 'copper_wire');
-    fillRect(sim, 110, 124, 118, 132, 'amber_led');
-    fillRect(sim, 152, 124, 160, 132, 'cyan_led');
-    fillRect(sim, 194, 124, 202, 132, 'red_led');
-    fillRect(sim, 236, 120, 248, 134, 'tungsten_filament');
+    fillRect(sim, 0, sy(276), WORLD_WIDTH - 1, WORLD_HEIGHT - 9, 'basalt');
+    fillRect(sim, sx(48), sy(118), sx(66), sy(134), 'battery');
+    fillRect(sim, sx(66), sy(124), sx(240), sy(127), 'copper_wire');
+    fillRect(sim, sx(110), sy(124), sx(118), sy(132), 'amber_led');
+    fillRect(sim, sx(152), sy(124), sx(160), sy(132), 'cyan_led');
+    fillRect(sim, sx(194), sy(124), sx(202), sy(132), 'red_led');
+    fillRect(sim, sx(236), sy(120), sx(248), sy(134), 'tungsten_filament');
 
-    // Circuit 2: Battery -> Copper -> Saltwater Electrolysis Beaker
-    fillRect(sim, 64, 196, 80, 210, 'battery');
-    fillRect(sim, 80, 202, 178, 205, 'copper_wire');
-    fillRect(sim, 174, 180, 178, 250, 'graphite');
-    fillRect(sim, 168, 176, 172, 258, 'glass');
-    fillRect(sim, 260, 176, 264, 258, 'glass');
-    fillRect(sim, 168, 254, 264, 258, 'glass');
-    fillRect(sim, 179, 202, 258, 253, 'saltwater');
+    fillRect(sim, sx(64), sy(196), sx(80), sy(210), 'battery');
+    fillRect(sim, sx(80), sy(202), sx(178), sy(205), 'copper_wire');
+    fillRect(sim, sx(174), sy(180), sx(178), sy(250), 'graphite');
+    fillRect(sim, sx(168), sy(176), sx(172), sy(258), 'glass');
+    fillRect(sim, sx(260), sy(176), sx(264), sy(258), 'glass');
+    fillRect(sim, sx(168), sy(254), sx(264), sy(258), 'glass');
+    fillRect(sim, sx(179), sy(202), sx(258), sy(253), 'saltwater');
 
-    // Circuit 3: High-Voltage Spark Igniter + Heater + Survey Crawler
-    fillRect(sim, 326, 188, 342, 202, 'battery');
-    fillRect(sim, 342, 194, 410, 197, 'copper_wire');
-    fillRect(sim, 410, 190, 420, 200, 'spark_emitter');
-    fillRect(sim, 380, 198, 392, 208, 'heater_coil');
+    fillRect(sim, sx(326), sy(188), sx(342), sy(202), 'battery');
+    fillRect(sim, sx(342), sy(194), sx(410), sy(197), 'copper_wire');
+    fillRect(sim, sx(410), sy(190), sx(420), sy(200), 'spark_emitter');
+    fillRect(sim, sx(380), sy(198), sx(392), sy(208), 'heater_coil');
+  } else if (id === 'glacial_quarry') {
+    // High glacier canyon + frozen basin + terraced mineral ore quarry + geothermal seam
+    for (let x = 0; x < WORLD_WIDTH; x++) {
+      const n = fbm1D(x, 307);
+      let topY = 230 + (n - 0.5) * 36;
+      if (x < 290) topY = 178 + (n - 0.5) * 24;
+      else if (x < 460) topY = 278 + (n - 0.5) * 18;
+      else if (x < 680) topY = 290 + (n - 0.5) * 14;
+      else topY = 240 + (n - 0.5) * 26;
 
-    sim.rigs.spawnEntity('crawler', 360, 260, true);
-  } else {
-    // Clean Scientific Crucible
-    sim.rigs.spawnEntity('kaya', 256, 280, true);
+      for (let y = Math.round(topY); y < WORLD_HEIGHT - 8; y++) {
+        const depth = y - topY;
+        let mat = 'limestone';
+        if (x < 290 && depth < 34) mat = depth < 12 ? 'snow' : 'ice';
+        else if (y > 370 + Math.round((n - 0.5) * 32)) mat = 'basalt';
+        else if (depth > 22) mat = 'granite';
+        sim.grid.setCellByKey(x, y, mat);
+      }
+    }
+    // Meltwater glacial basin + floating ice blocks
+    fillRect(sim, 294, 246, 456, 276, 'water', 2);
+    fillRect(sim, 310, 243, 355, 248, 'ice', -6);
+    fillRect(sim, 385, 242, 425, 248, 'ice', -6);
+
+    // Rich mineral ore pockets on right quarry bench
+    fillRect(sim, 510, 272, 558, 290, 'iron');
+    fillRect(sim, 575, 276, 618, 290, 'copper');
+    fillRect(sim, 632, 270, 670, 290, 'coal');
+    fillCircle(sim, 755, 278, 16, 'quartz');
+    spawnMinecart(sim, 535, 255);
+    spawnOakCrate(sim, 650, 250, 16);
+
+    // Subterranean volcanic magma chamber under quarry
+    fillCircle(sim, 540, 415, 52, 'air');
+    fillRect(sim, 470, 418, 610, 455, 'magma', 1380);
+    fillRect(sim, 520, 452, 565, 460, 'magma_vent', 1450);
   }
 
+  applyNpcConfig(sim, id, npcConfig);
   sim.grid.markAllDirty();
   return meta;
 }

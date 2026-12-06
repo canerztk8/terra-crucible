@@ -1,5 +1,6 @@
 import React from 'react';
 import { ElementDef } from '../engine/elements/types';
+import { CHUNK_COUNT } from '../engine/sim/WorldGrid';
 
 export interface TelemetryData {
   x: number;
@@ -47,7 +48,7 @@ export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
             : 'Move pointer over Crucible grid'}
         </div>
         <div className="tc-telemetry-sub">
-          Chunks {telemetry.activeChunks}/40 · Cells {(telemetry.activeParticles / 1000).toFixed(1)}k ·
+          Chunks {telemetry.activeChunks}/{CHUNK_COUNT} · Cells {(telemetry.activeParticles / 1000).toFixed(1)}k ·
           Bodies {telemetry.rigidBodies} · Rigs {telemetry.rigsCount} ·{' '}
           {usesFloatGI ? 'RGBA16F GI' : 'RGBA8 GI'}
         </div>

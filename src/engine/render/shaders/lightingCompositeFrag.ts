@@ -21,6 +21,7 @@ uniform float uBloomIntensity;
 uniform float uExposure;
 uniform float uSunAngle;
 uniform float uSkyIntensity;
+uniform int uBackdropMode; // 0:alpine_golden, 1:overcast_highland, 2:deep_cavern, 3:night_observatory, 4:lab_grid, 5:pure_void
 
 vec3 acesTonemap(vec3 x) {
   const float a = 2.51;
@@ -104,36 +105,78 @@ void main() {
   }
 
   // === VIEW MODE 0: FULL REALISTIC LIT COMPOSITE ===
-  // 1. Atmospheric Sky, Distant Alpine Ridges & GI-Lit Stratified Cavern Backwall for empty Air
+  // 1. Atmospheric Sky, Ridges, Stars, Lab Grid & GI-Lit Stratified Cavern Backwall
   float sunElev = sin(uSunAngle);
   float dayFac = smoothstep(-0.1, 0.3, sunElev);
   float goldenFac = smoothstep(0.55, 0.05, sunElev) * smoothstep(-0.2, 0.08, sunElev);
-  vec3 dayTop = mix(vec3(0.06, 0.09, 0.15), mix(vec3(0.24, 0.42, 0.70), vec3(0.25, 0.34, 0.50), goldenFac), dayFac);
-  vec3 dayBot = mix(vec3(0.10, 0.13, 0.19), mix(vec3(0.62, 0.72, 0.80), vec3(0.90, 0.58, 0.30), goldenFac), dayFac);
-  vec3 skyGrad = mix(dayBot, dayTop, clamp((vUv.y - 0.38) * 1.65, 0.0, 1.0)) * (0.16 + 0.84 * uSkyIntensity);
 
-  vec2 pCell = floor(vUv * vec2(512.0, 320.0));
+  vec2 pCell = floor(vUv * uResolution);
   float px = pCell.x;
-  float ridgeFar = 0.62 + 0.085 * sin(px * 0.021 + 0.6) + 0.042 * sin(px * 0.068 - 1.2) + 0.018 * abs(sin(px * 0.15));
-  float ridgeNear = 0.52 + 0.06 * sin(px * 0.031 + 2.4) + 0.028 * cos(px * 0.09);
-
-  vec3 farPeakCol = mix(vec3(0.14, 0.19, 0.28), vec3(0.48, 0.40, 0.36), goldenFac * 0.68) * (0.22 + 0.78 * uSkyIntensity);
-  vec3 nearTreeCol = mix(vec3(0.07, 0.10, 0.14), vec3(0.16, 0.18, 0.21), goldenFac * 0.45) * (0.25 + 0.75 * uSkyIntensity);
-  vec3 openSkyBackdrop = skyGrad;
-  if (vUv.y < ridgeFar) openSkyBackdrop = mix(openSkyBackdrop, farPeakCol, smoothstep(0.36, 0.48, vUv.y));
-  if (vUv.y < ridgeNear) openSkyBackdrop = mix(openSkyBackdrop, nearTreeCol, smoothstep(0.36, 0.48, vUv.y));
+  float ridgeFar = 0.62 + 0.085 * sin(px * 0.015 + 0.6) + 0.042 * sin(px * 0.048 - 1.2) + 0.018 * abs(sin(px * 0.11));
+  float ridgeNear = 0.52 + 0.06 * sin(px * 0.022 + 2.4) + 0.028 * cos(px * 0.07);
 
   float giLuma = dot(gi, vec3(0.299, 0.587, 0.114));
   float airLightMask = clamp(giLuma * 0.90, 0.10, 1.0);
 
   // Pixel-grid stratified basalt cavern backwall lit directly by 2D Radiance Cascades GI
   float cellNoise = fract(sin(dot(pCell, vec2(12.9898, 78.233))) * 43758.5453);
-  float strata = sin(pCell.y * 0.26 + sin(pCell.x * 0.055) * 2.2) * 0.5 + 0.5;
+  float strata = sin(pCell.y * 0.24 + sin(pCell.x * 0.04) * 2.4) * 0.5 + 0.5;
   vec3 caveWallAlbedo = mix(vec3(0.044, 0.050, 0.064), vec3(0.092, 0.098, 0.116), strata * 0.65 + cellNoise * 0.35);
-  vec3 caveBackwall = caveWallAlbedo * (gi * 1.18 + vec3(uAmbientFloor * 0.42));
+  vec3 caveBackwall = caveWallAlbedo * (gi * 1.22 + vec3(uAmbientFloor * 0.42));
 
-  float horizonMix = smoothstep(0.40, 0.54, vUv.y) * smoothstep(0.12, 0.48, giLuma);
-  vec3 airBackground = mix(caveBackwall, openSkyBackdrop * airLightMask + gi * 0.22, horizonMix);
+  vec3 airBackground = caveBackwall;
+
+  if (uBackdropMode == 0 || uBackdropMode == 1 || uBackdropMode == 3) {
+    vec3 skyTopCol;
+    vec3 skyBotCol;
+    vec3 peakCol;
+    vec3 nearCol;
+
+    if (uBackdropMode == 1) {
+      // Overcast Highland
+      skyTopCol = vec3(0.24, 0.32, 0.40) * (0.28 + 0.72 * uSkyIntensity);
+      skyBotCol = vec3(0.52, 0.60, 0.66) * (0.28 + 0.72 * uSkyIntensity);
+      peakCol = vec3(0.22, 0.27, 0.33) * (0.30 + 0.70 * uSkyIntensity);
+      nearCol = vec3(0.11, 0.15, 0.19) * (0.30 + 0.70 * uSkyIntensity);
+    } else if (uBackdropMode == 3) {
+      // Night Observatory
+      skyTopCol = vec3(0.025, 0.045, 0.095);
+      skyBotCol = vec3(0.075, 0.115, 0.205);
+      peakCol = vec3(0.055, 0.075, 0.125);
+      nearCol = vec3(0.032, 0.044, 0.072);
+    } else {
+      // Alpine Golden Hour (default)
+      skyTopCol = mix(vec3(0.06, 0.09, 0.15), mix(vec3(0.24, 0.42, 0.70), vec3(0.25, 0.34, 0.50), goldenFac), dayFac);
+      skyBotCol = mix(vec3(0.10, 0.13, 0.19), mix(vec3(0.62, 0.72, 0.80), vec3(0.90, 0.58, 0.30), goldenFac), dayFac);
+      peakCol = mix(vec3(0.14, 0.19, 0.28), vec3(0.48, 0.40, 0.36), goldenFac * 0.68) * (0.22 + 0.78 * uSkyIntensity);
+      nearCol = mix(vec3(0.07, 0.10, 0.14), vec3(0.16, 0.18, 0.21), goldenFac * 0.45) * (0.25 + 0.75 * uSkyIntensity);
+    }
+
+    vec3 skyGrad = mix(skyBotCol, skyTopCol, clamp((vUv.y - 0.38) * 1.65, 0.0, 1.0)) * (uBackdropMode == 3 ? 1.0 : (0.16 + 0.84 * uSkyIntensity));
+    if (uBackdropMode == 3 && vUv.y > ridgeFar && cellNoise > 0.9955) {
+      float twinkle = fract(cellNoise * 31.7);
+      skyGrad += vec3(0.55, 0.65, 0.85) * (0.4 + 0.6 * twinkle);
+    }
+    vec3 openSkyBackdrop = skyGrad;
+    if (vUv.y < ridgeFar) openSkyBackdrop = mix(openSkyBackdrop, peakCol, smoothstep(0.36, 0.48, vUv.y));
+    if (vUv.y < ridgeNear) openSkyBackdrop = mix(openSkyBackdrop, nearCol, smoothstep(0.36, 0.48, vUv.y));
+
+    float horizonMix = smoothstep(0.40, 0.54, vUv.y) * smoothstep(uBackdropMode == 3 ? 0.01 : 0.12, uBackdropMode == 3 ? 0.14 : 0.48, giLuma);
+    vec3 litSky = openSkyBackdrop * (uBackdropMode == 3 ? 1.0 : airLightMask) + gi * 0.22;
+    airBackground = mix(caveBackwall, litSky, horizonMix);
+  } else if (uBackdropMode == 2) {
+    // Deep Basalt Cavern full-frame
+    airBackground = caveBackwall * 1.15 + vec3(0.015, 0.017, 0.022);
+  } else if (uBackdropMode == 4) {
+    // Lab Blueprint 64px Chunk Grid
+    float majorLine = (mod(pCell.x, 64.0) < 1.0 || mod(pCell.y, 64.0) < 1.0) ? 1.0 : 0.0;
+    float minorLine = (mod(pCell.x, 16.0) < 1.0 || mod(pCell.y, 16.0) < 1.0) ? 1.0 : 0.0;
+    vec3 gridCol = vec3(0.052, 0.064, 0.082) + minorLine * vec3(0.012, 0.016, 0.022) + majorLine * vec3(0.036, 0.048, 0.064);
+    airBackground = gridCol + gi * 0.28;
+  } else {
+    // Pure Dark Void
+    airBackground = vec3(0.038, 0.044, 0.054) + gi * 0.25;
+  }
 
   if (alb.a < 0.02) {
     vec3 finalAir = airBackground + bloom * uBloomIntensity + em.rgb * 4.0;

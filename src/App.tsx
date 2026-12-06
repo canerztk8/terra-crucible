@@ -1,8 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { defaultRegistry } from './engine/elements/registry';
 import { SimulationEngine } from './engine/sim/SimulationEngine';
-import { PresetId, loadPreset } from './engine/sim/Presets';
-import { DEFAULT_LIGHTING, LightingSettings, ViewMode } from './engine/render/WebGL2Renderer';
+import {
+  DEFAULT_NPC_CONFIG,
+  NpcSpawnConfig,
+  PresetId,
+  applyNpcConfig,
+  loadPreset,
+} from './engine/sim/Presets';
+import {
+  BackdropId,
+  DEFAULT_LIGHTING,
+  LightingSettings,
+  ViewMode,
+} from './engine/render/WebGL2Renderer';
 import { StudioTab, TopBar } from './components/TopBar';
 import { BrushShape, BrushTool, ElementPalette } from './components/ElementPalette';
 import { TelemetryData, TelemetryHUD } from './components/TelemetryHUD';
@@ -12,6 +23,7 @@ import { RigMotionPanel } from './components/studio/RigMotionPanel';
 import { ElementLabPanel } from './components/studio/ElementLabPanel';
 import { LightingLabPanel } from './components/studio/LightingLabPanel';
 import { ReferenceGalleryModal } from './components/studio/ReferenceGalleryModal';
+import { WorldSetupModal } from './components/WorldSetupModal';
 
 export const App: React.FC = () => {
   const sim = useMemo(() => new SimulationEngine(defaultRegistry), []);
@@ -22,18 +34,21 @@ export const App: React.FC = () => {
   const [speed, setSpeed] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>('lit');
   const [presetId, setPresetId] = useState<PresetId>('alpine_dam');
+  const [npcConfig, setNpcConfig] = useState<NpcSpawnConfig>({ ...DEFAULT_NPC_CONFIG });
   const [lighting, setLighting] = useState<LightingSettings>({ ...DEFAULT_LIGHTING });
 
   const [selectedId, setSelectedId] = useState<number>(() => defaultRegistry.getId('sand'));
   const [registryVersion, setRegistryVersion] = useState(0);
   const [tool, setTool] = useState<BrushTool>('paint');
-  const [brushSize, setBrushSize] = useState(5);
+  const [brushSize, setBrushSize] = useState(6);
   const [brushShape, setBrushShape] = useState<BrushShape>('circle');
   const [replaceMode, setReplaceMode] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
 
   const [usesFloatGI, setUsesFloatGI] = useState(true);
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [worldSetupOpen, setWorldSetupOpen] = useState(false);
   const [forgeInitialRef, setForgeInitialRef] = useState<string | null>(null);
   const [refOverlayUrl, setRefOverlayUrl] = useState<string | null>(null);
   const [refOverlayOpacity, setRefOverlayOpacity] = useState(0);
@@ -55,21 +70,21 @@ export const App: React.FC = () => {
     rigsCount: 0,
   });
 
-  // Load default Alpine Watershed & Hydro Lab diorama on boot
+  // Load default Alpine Watershed diorama on boot with 0 NPCs unless enabled
   useEffect(() => {
-    const meta = loadPreset(sim, 'alpine_dam');
+    const meta = loadPreset(sim, 'alpine_dam', DEFAULT_NPC_CONFIG);
     setControlKaya(false);
     setLighting((prev) => ({
       ...prev,
       sunAngle: meta.sunAngle,
       skyIntensity: meta.skyIntensity,
       ambientFloor: meta.ambientFloor,
+      backdrop: meta.backdrop,
       bounceStrength: meta.bounceStrength ?? prev.bounceStrength,
       bloomIntensity: meta.bloomIntensity ?? prev.bloomIntensity,
     }));
   }, [sim]);
 
-  // Keep solar_cell irradiance linked to Radiance Cascades skyIntensity
   useEffect(() => {
     sim.sunlightFactor = lighting.skyIntensity;
   }, [sim, lighting.skyIntensity]);
@@ -77,7 +92,11 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts + playable Dr. Kaya controls (WASD/Arrows + F spray)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
         return;
       }
       if (e.key === ' ') {
@@ -86,10 +105,11 @@ export const App: React.FC = () => {
       } else if (e.key === '[') {
         setBrushSize((s) => Math.max(1, s - 1));
       } else if (e.key === ']') {
-        setBrushSize((s) => Math.min(28, s + 1));
+        setBrushSize((s) => Math.min(36, s + 1));
       } else if (e.key === '/' || e.key === 'e' || e.key === 'E') {
         e.preventDefault();
-        searchRef.current?.focus();
+        setDockCollapsed(false);
+        setTimeout(() => searchRef.current?.focus(), 0);
       } else if (controlKaya) {
         const k = e.key.toLowerCase();
         if (k === 'a' || e.key === 'ArrowLeft') sim.rigs.controls.left = true;
@@ -124,7 +144,7 @@ export const App: React.FC = () => {
     setControlKaya(next);
     let kaya = sim.rigs.entities.find((ent) => ent.archetype === 'kaya');
     if (!kaya && next) {
-      kaya = sim.rigs.spawnEntity('kaya', 72, 136, false);
+      kaya = sim.rigs.spawnEntity('kaya', 140, 210, false);
     }
     if (kaya) {
       kaya.autonomous = !next;
@@ -136,18 +156,39 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectPreset = (id: PresetId) => {
+  const handleSelectPreset = (id: PresetId, customNpcs?: NpcSpawnConfig) => {
+    const activeNpcs = customNpcs ?? npcConfig;
     setPresetId(id);
     setControlKaya(false);
-    const meta = loadPreset(sim, id);
+    const meta = loadPreset(sim, id, activeNpcs);
     setLighting((prev) => ({
       ...prev,
       sunAngle: meta.sunAngle,
       skyIntensity: meta.skyIntensity,
       ambientFloor: meta.ambientFloor,
+      backdrop: meta.backdrop,
       bounceStrength: meta.bounceStrength ?? prev.bounceStrength,
       bloomIntensity: meta.bloomIntensity ?? prev.bloomIntensity,
     }));
+  };
+
+  const handleUpdateNpcConfig = (next: NpcSpawnConfig, applyLive = true) => {
+    setNpcConfig(next);
+    if (applyLive) {
+      applyNpcConfig(sim, presetId, next);
+      if (!next.kaya) setControlKaya(false);
+    }
+  };
+
+  const handleRemoveAllNpcs = () => {
+    const off: NpcSpawnConfig = { kaya: false, crawler: false, drone: false };
+    setNpcConfig(off);
+    setControlKaya(false);
+    sim.rigs.clear(sim.grid);
+  };
+
+  const handleSelectBackdrop = (backdrop: BackdropId) => {
+    setLighting((prev) => ({ ...prev, backdrop }));
   };
 
   const selectedElement = defaultRegistry.get(selectedId);
@@ -168,7 +209,7 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         presetId={presetId}
-        onPresetChange={handleSelectPreset}
+        onOpenWorldSetup={() => setWorldSetupOpen(true)}
         onResetPreset={() => handleSelectPreset(presetId)}
         onClearWorld={() => {
           setControlKaya(false);
@@ -194,6 +235,8 @@ export const App: React.FC = () => {
           replaceMode={replaceMode}
           onReplaceModeChange={setReplaceMode}
           searchRef={searchRef}
+          collapsed={dockCollapsed}
+          onToggleCollapse={() => setDockCollapsed((c) => !c)}
         />
 
         <section className="tc-stage">
@@ -269,6 +312,20 @@ export const App: React.FC = () => {
           />
         )}
       </main>
+
+      {worldSetupOpen && (
+        <WorldSetupModal
+          openPresetId={presetId}
+          activeBackdrop={lighting.backdrop}
+          npcConfig={npcConfig}
+          activeRigsCount={telemetry.rigsCount}
+          onSelectPreset={(id) => handleSelectPreset(id)}
+          onSelectBackdrop={handleSelectBackdrop}
+          onUpdateNpcConfig={handleUpdateNpcConfig}
+          onRemoveAllNpcs={handleRemoveAllNpcs}
+          onClose={() => setWorldSetupOpen(false)}
+        />
+      )}
 
       {galleryOpen && (
         <ReferenceGalleryModal

@@ -241,7 +241,7 @@ export class SimulationEngine {
 
             curT += heatFlux / Math.max(0.2, cSelf);
             // Gentle radiative cooling / warming toward ambient (geothermal maintenance for deep magma)
-            if (m === this.magmaId && y >= WORLD_HEIGHT - 44 && curT > 960) {
+            if (m === this.magmaId && y >= WORLD_HEIGHT - 72 && curT > 960) {
               curT += (1380 - curT) * 0.025;
               g.markDirty(x, y);
             } else if (Math.abs(curT - this.ambientTemp) > 1) {

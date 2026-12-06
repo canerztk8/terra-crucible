@@ -81,8 +81,28 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   });
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const [cssSize, setCssSize] = useState<{ w: number; h: number }>({ w: 800, h: 500 });
+  const [cssSize, setCssSize] = useState<{ w: number; h: number }>({ w: 896, h: 512 });
   const [linePreview, setLinePreview] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const zoomRef = useRef(1);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  zoomRef.current = zoom;
+  panRef.current = pan;
+
+  const panDragRef = useRef<{
+    active: boolean;
+    startClientX: number;
+    startClientY: number;
+    startPanX: number;
+    startPanY: number;
+  }>({
+    active: false,
+    startClientX: 0,
+    startClientY: 0,
+    startPanX: 0,
+    startPanY: 0,
+  });
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -90,7 +110,7 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const scale = Math.min((rect.width - 8) / WORLD_WIDTH, (rect.height - 8) / WORLD_HEIGHT);
+      const scale = Math.min((rect.width - 4) / WORLD_WIDTH, (rect.height - 4) / WORLD_HEIGHT);
       const w = Math.max(256, Math.floor(WORLD_WIDTH * scale));
       const h = Math.max(160, Math.floor(WORLD_HEIGHT * scale));
       setCssSize({ w, h });
@@ -100,6 +120,46 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const clampPan = (px: number, py: number, z: number): { x: number; y: number } => {
+    if (z <= 1.01) return { x: 0, y: 0 };
+    const maxX = cssSize.w * (z - 1) * 0.55;
+    const maxY = cssSize.h * (z - 1) * 0.55;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, px)),
+      y: Math.max(-maxY, Math.min(maxY, py)),
+    };
+  };
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const prevZ = zoomRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZ = Math.max(1, Math.min(6, Number((prevZ * factor).toFixed(3))));
+      if (nextZ <= 1.01) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      const rect = wrap.getBoundingClientRect();
+      const relX = e.clientX - (rect.left + rect.width * 0.5);
+      const relY = e.clientY - (rect.top + rect.height * 0.5);
+      const ratio = nextZ / prevZ;
+      const curPan = panRef.current;
+      const nextPan = clampPan(
+        relX - (relX - curPan.x) * ratio,
+        relY - (relY - curPan.y) * ratio,
+        nextZ
+      );
+      setZoom(nextZ);
+      setPan(nextPan);
+    };
+    wrap.addEventListener('wheel', onWheel, { passive: false });
+    return () => wrap.removeEventListener('wheel', onWheel);
+  }, [cssSize]);
 
   const controlKayaRef = useRef(controlKaya);
   controlKayaRef.current = controlKaya;
@@ -145,7 +205,7 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
           sim.rigs.controls.aimAngle = Math.atan2(ptr.y - (k.y - 12), ptr.x - k.x);
         }
       }
-      if (ptr.down && ptr.x >= 0 && ptr.y >= 0) {
+      if (ptr.down && !panDragRef.current.active && ptr.x >= 0 && ptr.y >= 0) {
         if (ptr.button === 2 || s.tool === 'erase') {
           sim.grid.paintLine(ptr.lastX, ptr.lastY, ptr.x, ptr.y, s.brushSize, 0, s.brushShape, true);
         } else if (s.tool === 'heat') {
@@ -212,7 +272,7 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     };
   }, [sim]);
 
-  // Keyboard movement for manual rig control (WASD / Arrow / Space)
+  // Keyboard movement for manual rig control (WASD / Arrow)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -243,6 +303,20 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    const s = stateRef.current;
+
+    if (e.button === 1 || (e.button === 0 && (e.altKey || s.tool === 'pan'))) {
+      e.preventDefault();
+      panDragRef.current = {
+        active: true,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: panRef.current.x,
+        startPanY: panRef.current.y,
+      };
+      return;
+    }
+
     const [x, y] = toSimCoords(e);
     const ptr = pointerRef.current;
     ptr.down = true;
@@ -252,7 +326,6 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     ptr.lastX = x;
     ptr.lastY = y;
 
-    const s = stateRef.current;
     if (e.button === 2 || s.tool === 'erase') {
       sim.grid.paintBrush(x, y, s.brushSize, 0, s.brushShape, true);
     } else if (s.tool === 'paint') {
@@ -273,6 +346,15 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current.active) {
+      const dx = e.clientX - panDragRef.current.startClientX;
+      const dy = e.clientY - panDragRef.current.startClientY;
+      setPan(
+        clampPan(panDragRef.current.startPanX + dx, panDragRef.current.startPanY + dy, zoomRef.current)
+      );
+      return;
+    }
+
     const [x, y] = toSimCoords(e);
     const ptr = pointerRef.current;
     const prevX = ptr.x >= 0 ? ptr.x : x;
@@ -295,6 +377,10 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current.active) {
+      panDragRef.current.active = false;
+      return;
+    }
     const ptr = pointerRef.current;
     const s = stateRef.current;
     if (ptr.down && s.tool === 'line' && ptr.lineStartX >= 0) {
@@ -318,49 +404,97 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
 
   return (
     <div ref={wrapRef} className="tc-canvas-wrap">
-      <canvas
-        id="terra-crucible-canvas"
-        ref={canvasRef}
-        className="tc-sim-canvas"
-        style={{ width: cssSize.w, height: cssSize.h }}
-        onContextMenu={(e) => e.preventDefault()}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-      />
+      <div
+        className="tc-viewport-transform"
+        style={{
+          width: cssSize.w,
+          height: cssSize.h,
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+        }}
+      >
+        <canvas
+          id="terra-crucible-canvas"
+          ref={canvasRef}
+          className={`tc-sim-canvas ${tool === 'pan' ? 'cursor-grab' : ''}`}
+          style={{ width: cssSize.w, height: cssSize.h }}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+        />
 
-      {linePreview && (
-        <svg
-          style={{
-            position: 'absolute',
-            width: cssSize.w,
-            height: cssSize.h,
-            pointerEvents: 'none',
+        {linePreview && (
+          <svg
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: cssSize.w,
+              height: cssSize.h,
+              pointerEvents: 'none',
+            }}
+            viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`}
+            preserveAspectRatio="xMidYMid meet"
+          >
+            <line
+              x1={linePreview.x0}
+              y1={linePreview.y0}
+              x2={linePreview.x1}
+              y2={linePreview.y1}
+              stroke="#d99b38"
+              strokeWidth={1.5}
+              strokeDasharray="3 2"
+            />
+          </svg>
+        )}
+
+        {refOverlayUrl && refOverlayOpacity > 0.01 && (
+          <div
+            className="tc-ref-overlay"
+            style={{ width: cssSize.w, height: cssSize.h, opacity: refOverlayOpacity }}
+          >
+            <img src={resolveRefSrc(refOverlayUrl)} alt="Reference lighting comparison overlay" />
+          </div>
+        )}
+      </div>
+
+      <div className="tc-zoom-controls" id="zoom-controls">
+        <button
+          id="btn-zoom-out"
+          className="tc-tool-mini"
+          onClick={() => {
+            const nz = Math.max(1, Number((zoom / 1.25).toFixed(2)));
+            setZoom(nz);
+            setPan(clampPan(pan.x, pan.y, nz));
           }}
-          viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`}
-          preserveAspectRatio="xMidYMid meet"
+          title="Zoom Out"
         >
-          <line
-            x1={linePreview.x0}
-            y1={linePreview.y0}
-            x2={linePreview.x1}
-            y2={linePreview.y1}
-            stroke="#d99b38"
-            strokeWidth={1.5}
-            strokeDasharray="3 2"
-          />
-        </svg>
-      )}
-
-      {refOverlayUrl && refOverlayOpacity > 0.01 && (
-        <div
-          className="tc-ref-overlay"
-          style={{ width: cssSize.w, height: cssSize.h, opacity: refOverlayOpacity }}
+          -
+        </button>
+        <button
+          id="btn-zoom-reset"
+          className="tc-tool-mini"
+          onClick={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+          title="Reset Camera Fit (100%)"
         >
-          <img src={resolveRefSrc(refOverlayUrl)} alt="Reference lighting comparison overlay" />
-        </div>
-      )}
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          id="btn-zoom-in"
+          className="tc-tool-mini"
+          onClick={() => {
+            const nz = Math.min(6, Number((zoom * 1.25).toFixed(2)));
+            setZoom(nz);
+            setPan(clampPan(pan.x, pan.y, nz));
+          }}
+          title="Zoom In (or Mouse Wheel)"
+        >
+          +
+        </button>
+      </div>
     </div>
   );
 };

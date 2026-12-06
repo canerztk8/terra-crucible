@@ -15,6 +15,69 @@ export type ViewMode = 'lit' | 'gi' | 'sdf' | 'thermal' | 'pressure' | 'electric
 export const GI_WIDTH = WORLD_WIDTH / 2;   // 256
 export const GI_HEIGHT = WORLD_HEIGHT / 2; // 160
 
+export type BackdropId =
+  | 'alpine_golden'
+  | 'overcast_highland'
+  | 'deep_cavern'
+  | 'night_observatory'
+  | 'lab_grid'
+  | 'pure_void';
+
+export interface BackdropMeta {
+  id: BackdropId;
+  label: string;
+  subtitle: string;
+  previewCss: string;
+}
+
+export const BACKDROP_LIST: BackdropMeta[] = [
+  {
+    id: 'alpine_golden',
+    label: 'Alpine Golden Hour',
+    subtitle: 'Golden-slate alpine mountain peaks & deep basalt cave strata',
+    previewCss: 'linear-gradient(180deg, #3f5878 0%, #c8874f 52%, #151920 55%, #0c0e13 100%)',
+  },
+  {
+    id: 'overcast_highland',
+    label: 'Overcast Highland',
+    subtitle: 'Crisp slate-mist highland ridges & wet granite valley haze',
+    previewCss: 'linear-gradient(180deg, #4b5d6e 0%, #7d8f9c 50%, #192028 54%, #0f1318 100%)',
+  },
+  {
+    id: 'deep_cavern',
+    label: 'Deep Basalt Cavern',
+    subtitle: 'Full subterranean stratified basalt rock wall lit purely by GI',
+    previewCss: 'linear-gradient(180deg, #1b1f27 0%, #13161d 55%, #0d1015 100%)',
+  },
+  {
+    id: 'night_observatory',
+    label: 'Night Observatory',
+    subtitle: 'Starlit midnight alpine silhouette & dark basalt chamber below',
+    previewCss: 'linear-gradient(180deg, #0b1120 0%, #17233b 52%, #0c0e14 55%, #07090d 100%)',
+  },
+  {
+    id: 'lab_grid',
+    label: 'Lab Blueprint Grid',
+    subtitle: 'Clean 64×64 engineering chunk grid for precision physics testing',
+    previewCss: 'linear-gradient(180deg, #10151c 0%, #0d1218 100%)',
+  },
+  {
+    id: 'pure_void',
+    label: 'Pure Dark Void',
+    subtitle: 'Distraction-free matte obsidian background with dynamic GI glow',
+    previewCss: 'linear-gradient(180deg, #0a0c10 0%, #080a0d 100%)',
+  },
+];
+
+export const BACKDROP_INDEX: Record<BackdropId, number> = {
+  alpine_golden: 0,
+  overcast_highland: 1,
+  deep_cavern: 2,
+  night_observatory: 3,
+  lab_grid: 4,
+  pure_void: 5,
+};
+
 export interface LightingSettings {
   sunAngle: number;       // radians, 0.72 = warm afternoon right, 1.57 = noon, -0.3 = night
   skyIntensity: number;   // 0..2
@@ -25,6 +88,7 @@ export interface LightingSettings {
   normalStrength: number; // 0..4
   bloomIntensity: number; // 0..1.5
   exposure: number;       // 0.4..2.0
+  backdrop: BackdropId;
 }
 
 export const DEFAULT_LIGHTING: LightingSettings = {
@@ -32,11 +96,12 @@ export const DEFAULT_LIGHTING: LightingSettings = {
   skyIntensity: 0.92,
   ambientFloor: 0.055,
   bounceStrength: 0.45,
-  intervalLength: 1.75,
+  intervalLength: 2.1,
   intervalOverlap: 0.1,
   normalStrength: 1.8,
   bloomIntensity: 0.52,
   exposure: 1.08,
+  backdrop: 'alpine_golden',
 };
 
 interface FboTarget {
@@ -382,7 +447,11 @@ export class WebGL2Renderer {
 
     let readJfa = this.jfaPing;
     let writeJfa = this.jfaPong;
-    for (let step = 128; step >= 1; step >>= 1) {
+    let jfaStart = 1;
+    while (jfaStart * 2 < Math.max(GI_WIDTH, GI_HEIGHT)) {
+      jfaStart <<= 1;
+    }
+    for (let step = jfaStart; step >= 1; step >>= 1) {
       this.bindTex(0, readJfa.tex, stepTexLoc);
       gl.uniform1f(stepValLoc, step);
       this.drawPass(writeJfa, GI_WIDTH, GI_HEIGHT);
@@ -397,7 +466,7 @@ export class WebGL2Renderer {
     gl.uniform2f(gl.getUniformLocation(this.jfaDistProg, 'uResolution'), GI_WIDTH, GI_HEIGHT);
     this.drawPass(this.distTarget, GI_WIDTH, GI_HEIGHT);
 
-    // === PASS 2: 5-Cascade 256x160 2D Radiance Cascades Global Illumination ===
+    // === PASS 2: 5-Cascade Half-Res 2D Radiance Cascades Global Illumination ===
     gl.useProgram(this.rcProg);
     this.bindTex(0, this.albedoTex, gl.getUniformLocation(this.rcProg, 'uAlbedoTex'));
     this.bindTex(1, this.emissionTex, gl.getUniformLocation(this.rcProg, 'uEmissionTex'));
@@ -454,7 +523,7 @@ export class WebGL2Renderer {
     gl.uniform2f(blurDirLoc, 0.0, 1.0 / this.bloomB.height);
     this.drawPass(this.bloomA, this.bloomA.width, this.bloomA.height);
 
-    // === PASS 4: Full-Res 512x320 Deferred Composite & Tone Mapping ===
+    // === PASS 4: Full-Res Deferred Composite & Tone Mapping ===
     gl.useProgram(this.compositeProg);
     this.bindTex(0, this.albedoTex, gl.getUniformLocation(this.compositeProg, 'uAlbedoTex'));
     this.bindTex(1, this.emissionTex, gl.getUniformLocation(this.compositeProg, 'uEmissionTex'));
@@ -473,6 +542,10 @@ export class WebGL2Renderer {
     gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uExposure'), lighting.exposure);
     gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uSunAngle'), lighting.sunAngle);
     gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uSkyIntensity'), lighting.skyIntensity);
+    gl.uniform1i(
+      gl.getUniformLocation(this.compositeProg, 'uBackdropMode'),
+      BACKDROP_INDEX[lighting.backdrop ?? 'alpine_golden']
+    );
 
     this.drawPass(null, canvasWidth, canvasHeight);
   }

@@ -1,13 +1,13 @@
 import { ElementRegistry } from '../elements/registry';
 
-export const WORLD_WIDTH = 512;
-export const WORLD_HEIGHT = 320;
-export const WORLD_CELLS = WORLD_WIDTH * WORLD_HEIGHT; // 163,840
+export const WORLD_WIDTH = 896;
+export const WORLD_HEIGHT = 512;
+export const WORLD_CELLS = WORLD_WIDTH * WORLD_HEIGHT; // 458,752
 
 export const CHUNK_SIZE = 64;
-export const CHUNKS_X = WORLD_WIDTH / CHUNK_SIZE;  // 8
-export const CHUNKS_Y = WORLD_HEIGHT / CHUNK_SIZE; // 5
-export const CHUNK_COUNT = CHUNKS_X * CHUNKS_Y;    // 40
+export const CHUNKS_X = WORLD_WIDTH / CHUNK_SIZE;  // 14
+export const CHUNKS_Y = WORLD_HEIGHT / CHUNK_SIZE; // 8
+export const CHUNK_COUNT = CHUNKS_X * CHUNKS_Y;    // 112
 
 export const AMBIENT_TEMP = 20.0;
 
