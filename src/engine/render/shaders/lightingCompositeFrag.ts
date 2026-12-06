@@ -114,7 +114,7 @@ void main() {
     // Ultraviolet Mineral Fluorescence
     vec3 uvBase = mix(vec3(0.025, 0.02, 0.07), alb.rgb * 0.16, alb.a);
     vec3 uvGlow = aux.rgb * 1.85 + em.rgb * 2.4 + bloom * 0.7;
-    fragColor = vec4(pow(acesTonemap((uvBase + uvGlow) * uExposure), vec3(1.0 / 2.2)), 1.0);
+    fragColor = vec4(pow(tonemapFilmic((uvBase + uvGlow) * uExposure), vec3(1.0 / 2.2)), 1.0);
     return;
   }
   if (uViewMode == 8) {

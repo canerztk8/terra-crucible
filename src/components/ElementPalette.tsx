@@ -78,7 +78,7 @@ export const ElementPalette: React.FC<ElementPaletteProps> = ({
 }) => {
   const [category, setCategory] = useState<ElementCategory | 'all'>('all');
   const [query, setQuery] = useState('');
-  const [showLabels, setShowLabels] = useState(false);
+  const [showLabels, setShowLabels] = useState(true);
   const [hoveredEl, setHoveredEl] = useState<ElementDef | null>(null);
 
   const filtered: ElementDef[] = useMemo(() => {
