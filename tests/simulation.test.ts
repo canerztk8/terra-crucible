@@ -586,4 +586,44 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
     expect(regB.importModPack(pack).addedElements).toBeGreaterThanOrEqual(1);
     expect(regB.getId('aerogel_test')).toBeGreaterThan(0);
   });
+
+  it('connects bunker lamp in alpine_dam and heater_coil in electronics_lab cleanly at 896x512', () => {
+    const sx = (v: number) => Math.round((v / 512) * WORLD_WIDTH);
+    const sy = (v: number) => Math.round((v / 320) * WORLD_HEIGHT);
+
+    const sim = new SimulationEngine(new ElementRegistry());
+    loadPreset(sim, 'alpine_dam');
+    for (let i = 0; i < 24; i++) sim.step();
+
+    const lampId = sim.registry.getId('lamp_copper');
+    const filId = sim.registry.getId('tungsten_filament');
+    let lampEnergized = false;
+    let maxLampTemp = 20;
+    for (let y = sy(224); y <= sy(229); y++) {
+      for (let x = sx(380); x <= sx(387); x++) {
+        const idx = y * WORLD_WIDTH + x;
+        const m = sim.grid.matId[idx];
+        if (m === lampId || m === filId) {
+          if (sim.grid.charge[idx] > 0) lampEnergized = true;
+          maxLampTemp = Math.max(maxLampTemp, sim.grid.temp[idx]);
+        }
+      }
+    }
+    expect(lampEnergized || maxLampTemp > 20.5).toBe(true);
+
+    loadPreset(sim, 'electronics_lab');
+    for (let i = 0; i < 24; i++) sim.step();
+
+    const heaterId = sim.registry.getId('heater_coil');
+    let maxHeaterTemp = 20;
+    for (let y = sy(197); y <= sy(208); y++) {
+      for (let x = sx(380); x <= sx(392); x++) {
+        const idx = y * WORLD_WIDTH + x;
+        if (sim.grid.matId[idx] === heaterId) {
+          maxHeaterTemp = Math.max(maxHeaterTemp, sim.grid.temp[idx]);
+        }
+      }
+    }
+    expect(maxHeaterTemp).toBeGreaterThan(22);
+  });
 });

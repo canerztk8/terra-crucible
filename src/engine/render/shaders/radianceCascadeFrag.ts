@@ -10,11 +10,11 @@ uniform sampler2D uDistTex;
 uniform sampler2D uPrevCascadeTex;
 uniform sampler2D uBounceTex;
 
-uniform vec2 uResolution;     // 256 x 160 GI buffer
+uniform vec2 uResolution;     // 448 x 256 GI buffer
 uniform float uCascadeIndex;    // 0 .. 4
 uniform float uCascadeCount;    // 5.0
-uniform float uIntervalLength;  // base interval in GI px (default 1.75)
-uniform float uIntervalOverlap; // e.g. 0.1
+uniform float uIntervalLength;  // base interval in GI px (default 2.1)
+uniform float uIntervalOverlap; // e.g. 0.12
 uniform float uSunAngle;        // radians
 uniform float uSkyIntensity;    // 0..2
 uniform float uBounceStrength;  // 0..1
@@ -34,24 +34,24 @@ vec3 evalSky(vec2 dir) {
   float upness = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
   float sunElev = clamp(sunDir.y, -0.3, 1.0);
 
-  vec3 dayHorizon = vec3(0.72, 0.80, 0.88);
-  vec3 dayZenith  = vec3(0.30, 0.52, 0.82);
-  vec3 goldenHor  = vec3(0.95, 0.58, 0.30);
-  vec3 nightSky   = vec3(0.05, 0.08, 0.14);
+  vec3 dayHorizon = vec3(0.76, 0.84, 0.92);
+  vec3 dayZenith  = vec3(0.36, 0.58, 0.88);
+  vec3 goldenHor  = vec3(0.98, 0.66, 0.38);
+  vec3 nightSky   = vec3(0.08, 0.12, 0.20);
 
-  float goldenFactor = smoothstep(0.55, 0.05, sunElev) * smoothstep(-0.2, 0.08, sunElev);
+  float goldenFactor = smoothstep(0.78, 0.10, sunElev) * smoothstep(-0.2, 0.08, sunElev);
   float dayFactor = smoothstep(-0.1, 0.25, sunElev);
 
   vec3 horizonCol = mix(nightSky * 1.4, mix(dayHorizon, goldenHor, goldenFactor), dayFactor);
-  vec3 zenithCol  = mix(nightSky, mix(dayZenith, vec3(0.24, 0.36, 0.58), goldenFactor), dayFactor);
-  vec3 skyDome = mix(horizonCol, zenithCol, pow(max(0.0, dir.y), 0.7)) * smoothstep(-0.18, 0.08, dir.y);
+  vec3 zenithCol  = mix(nightSky, mix(dayZenith, vec3(0.30, 0.44, 0.68), goldenFactor), dayFactor);
+  vec3 skyDome = mix(horizonCol, zenithCol, pow(max(0.0, dir.y), 0.7)) * smoothstep(-0.22, 0.08, dir.y);
 
   float sunAlign = max(0.0, dot(dir, normalize(sunDir)));
-  vec3 sunCol = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.95, 0.84), smoothstep(0.1, 0.65, sunElev));
-  float sunDisc = pow(sunAlign, 36.0) * 4.5 + pow(sunAlign, 6.0) * 0.35;
+  vec3 sunCol = mix(vec3(1.0, 0.72, 0.40), vec3(1.0, 0.96, 0.86), smoothstep(0.15, 0.70, sunElev));
+  float sunDisc = pow(sunAlign, 28.0) * 5.0 + pow(sunAlign, 5.0) * 0.55;
   float sunVisible = smoothstep(-0.08, 0.12, sunDir.y);
 
-  return (skyDome * 0.65 + sunCol * sunDisc * sunVisible) * uSkyIntensity * (0.25 + 0.75 * upness);
+  return (skyDome * 1.12 + sunCol * sunDisc * sunVisible) * uSkyIntensity * (0.42 + 0.58 * upness);
 }
 
 void main() {
@@ -76,6 +76,7 @@ void main() {
   float maxRange = tEnd - tStart;
 
   vec3 totalRadiance = vec3(0.0);
+  float totalSky = 0.0;
 
   for (int r = 0; r < 4; r++) {
     float rayIndex = baseIndex + float(r);
@@ -84,13 +85,14 @@ void main() {
 
     float traveled = 0.0;
     vec3 rayRad = vec3(0.0);
+    float raySky = 0.0;
     vec3 trans = vec3(1.0);
     bool hitSolid = false;
     bool outOfBounds = false;
 
     vec2 curPos = probeCenter + rayDir * tStart;
 
-    for (int stepIdx = 0; stepIdx < 20; stepIdx++) {
+    for (int stepIdx = 0; stepIdx < 28; stepIdx++) {
       vec2 sampleUv = curPos * invRes;
       if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) {
         outOfBounds = true;
@@ -103,22 +105,22 @@ void main() {
       float emMax = max(em.r, max(em.g, em.b));
 
       if (stepIdx == 0 && uCascadeIndex < 0.5 && alb.a >= 0.85) {
-        curPos += rayDir * 0.9;
-        traveled += 0.9;
+        curPos += rayDir * 1.15;
+        traveled += 1.15;
         if (traveled >= maxRange) break;
         continue;
       }
 
       if (distPx < 0.55 && (alb.a >= 0.85 || emMax > 0.025)) {
         vec3 directEmit = em.rgb * 4.0;
-        vec3 bounce = texture(uBounceTex, sampleUv).rgb / uPackScale;
-        rayRad += trans * (directEmit + bounce * alb.rgb * uBounceStrength);
+        vec3 bounce = min(texture(uBounceTex, sampleUv).rgb / uPackScale, vec3(6.0));
+        rayRad += trans * (directEmit + bounce * mix(vec3(0.35), alb.rgb, 0.75) * uBounceStrength);
         hitSolid = true;
         break;
       }
 
       if (alb.a > 0.05 && alb.a < 0.85) {
-        trans *= mix(vec3(1.0), alb.rgb * 1.15, alb.a * 0.22);
+        trans *= mix(vec3(1.0), clamp(alb.rgb * 1.35, 0.0, 1.0), alb.a * 0.14);
       }
 
       float stepPx = clamp(distPx, 0.75, maxRange - traveled + 0.05);
@@ -130,6 +132,8 @@ void main() {
     if (!hitSolid) {
       if (outOfBounds || uCascadeIndex >= uCascadeCount - 0.5) {
         rayRad += trans * evalSky(rayDir);
+        float avgTrans = (trans.r + trans.g + trans.b) * 0.3333;
+        raySky = smoothstep(-0.25, 0.10, rayDir.y) * avgTrans;
       } else {
         float upperSpacing = spacing * 2.0;
         vec2 upperGrid = uResolution / upperSpacing;
@@ -138,15 +142,20 @@ void main() {
 
         vec2 qBlock = vec2(mod(rayIndex, upperSpacing), floor(rayIndex / upperSpacing));
         vec2 upperUv = (qBlock * upperGrid + clampedProbe) * invRes;
-        vec3 merged = texture(uPrevCascadeTex, upperUv).rgb / uPackScale;
+        vec4 prevSample = texture(uPrevCascadeTex, upperUv);
+        vec3 merged = prevSample.rgb / uPackScale;
         rayRad += trans * merged;
+        float avgTrans = (trans.r + trans.g + trans.b) * 0.3333;
+        raySky = prevSample.a * avgTrans;
       }
     }
 
     totalRadiance += rayRad;
+    totalSky += raySky;
   }
 
   vec3 avgRad = totalRadiance * 0.25;
-  fragColor = vec4(avgRad * uPackScale, 1.0);
+  float avgSky = clamp(totalSky * 0.25, 0.0, 1.0);
+  fragColor = vec4(avgRad * uPackScale, avgSky);
 }
 `;

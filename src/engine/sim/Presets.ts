@@ -31,6 +31,7 @@ export interface PresetMeta {
   sunAngle: number;
   skyIntensity: number;
   ambientFloor: number;
+  shadowDepth?: number;
   backdrop: BackdropId;
   bounceStrength?: number;
   bloomIntensity?: number;
@@ -42,21 +43,23 @@ export const PRESET_LIST: PresetMeta[] = [
     name: 'Alpine Watershed & Hydro Dam',
     category: 'ready',
     subtitle: 'Sunlit concrete dam, spillway turbine, minecart tunnel, and magma cavern below',
-    sunAngle: 0.36,
-    skyIntensity: 1.05,
-    ambientFloor: 0.045,
+    sunAngle: 0.62,
+    skyIntensity: 1.08,
+    ambientFloor: 0.24,
+    shadowDepth: 0.48,
     backdrop: 'alpine_golden',
-    bounceStrength: 0.52,
-    bloomIntensity: 0.55,
+    bounceStrength: 0.58,
+    bloomIntensity: 0.48,
   },
   {
     id: 'empty_sandbox',
     name: 'Empty Sandbox (Open Void)',
     category: 'empty',
     subtitle: 'Completely blank 896×512 physics grid ready for freeform building',
-    sunAngle: 0.85,
-    skyIntensity: 0.85,
-    ambientFloor: 0.06,
+    sunAngle: 0.90,
+    skyIntensity: 0.98,
+    ambientFloor: 0.26,
+    shadowDepth: 0.42,
     backdrop: 'lab_grid',
   },
   {
@@ -64,9 +67,10 @@ export const PRESET_LIST: PresetMeta[] = [
     name: 'Flat Lab Floor (Testbed)',
     category: 'empty',
     subtitle: 'Clean flat granite & soil horizon floor for experiments and Asset Forge tests',
-    sunAngle: 0.92,
-    skyIntensity: 0.88,
-    ambientFloor: 0.055,
+    sunAngle: 0.96,
+    skyIntensity: 1.02,
+    ambientFloor: 0.26,
+    shadowDepth: 0.44,
     backdrop: 'overcast_highland',
   },
   {
@@ -75,8 +79,9 @@ export const PRESET_LIST: PresetMeta[] = [
     category: 'ready',
     subtitle: 'Pressurized magma vents beneath limestone strata and deep groundwater',
     sunAngle: 1.15,
-    skyIntensity: 0.55,
-    ambientFloor: 0.035,
+    skyIntensity: 0.65,
+    ambientFloor: 0.19,
+    shadowDepth: 0.60,
     backdrop: 'deep_cavern',
   },
   {
@@ -85,8 +90,9 @@ export const PRESET_LIST: PresetMeta[] = [
     category: 'ready',
     subtitle: 'Firebrick blast furnace, thermite crucible, acid glass vats, and propane canisters',
     sunAngle: 0.95,
-    skyIntensity: 0.68,
-    ambientFloor: 0.05,
+    skyIntensity: 0.85,
+    ambientFloor: 0.24,
+    shadowDepth: 0.48,
     backdrop: 'lab_grid',
   },
   {
@@ -95,8 +101,9 @@ export const PRESET_LIST: PresetMeta[] = [
     category: 'ready',
     subtitle: 'Live DC circuits, LEDs, thermistors, spark gap, and saltwater electrolysis',
     sunAngle: 1.85,
-    skyIntensity: 0.28,
-    ambientFloor: 0.03,
+    skyIntensity: 0.35,
+    ambientFloor: 0.17,
+    shadowDepth: 0.60,
     backdrop: 'night_observatory',
   },
   {
@@ -104,9 +111,10 @@ export const PRESET_LIST: PresetMeta[] = [
     name: 'Glacial Canyon & Ore Quarry',
     category: 'ready',
     subtitle: 'Alpine ice glacier shelf, iron/copper/coal quarry terraces, and geothermal pocket',
-    sunAngle: 0.62,
-    skyIntensity: 0.96,
-    ambientFloor: 0.05,
+    sunAngle: 0.72,
+    skyIntensity: 1.06,
+    ambientFloor: 0.25,
+    shadowDepth: 0.46,
     backdrop: 'overcast_highland',
   },
 ];
@@ -366,11 +374,11 @@ export function loadPreset(
     fillRect(sim, sx(342), sy(218), sx(345), sy(282), 'oak_wood');
     fillRect(sim, sx(425), sy(218), sx(428), sy(282), 'oak_wood');
     fillRect(sim, sx(340), sy(215), sx(430), sy(218), 'oak_wood');
-    fillRect(sim, sx(382), sy(218), sx(385), sy(223), 'copper_wire');
+    fillRect(sim, sx(368), sy(212), sx(376), sy(215), 'battery');
+    fillRect(sim, sx(376), sy(214), sx(385), sy(218), 'copper_wire');
+    fillRect(sim, sx(382), sy(215), sx(385), sy(224), 'copper_wire');
     fillRect(sim, sx(380), sy(224), sx(387), sy(227), 'lamp_copper');
     fillRect(sim, sx(381), sy(227), sx(386), sy(229), 'tungsten_filament');
-    fillRect(sim, sx(368), sy(212), sx(376), sy(215), 'battery');
-    fillRect(sim, sx(376), sy(214), sx(385), sy(217), 'copper_wire');
 
     // 3. Concrete Hydro Dam + Alpine Spring + Spillway Turbine + Solar Array
     fillRect(sim, sx(248), sy(102), sx(276), sy(182), 'concrete');
@@ -379,7 +387,7 @@ export function loadPreset(
     fillRect(sim, sx(135), sy(151), sx(137), sy(154), 'drain_grate');
 
     fillRect(sim, sx(244), sy(122), sx(247), sy(126), 'wind_turbine');
-    fillRect(sim, sx(248), sy(123), sx(256), sy(124), 'insulated_wire');
+    fillRect(sim, sx(247), sy(123), sx(256), sy(124), 'insulated_wire');
     fillRect(sim, sx(255), sy(102), sx(256), sy(123), 'insulated_wire');
     fillRect(sim, sx(254), sy(98), sx(257), sy(101), 'cyan_led');
 
@@ -464,7 +472,7 @@ export function loadPreset(
     fillRect(sim, sx(326), sy(188), sx(342), sy(202), 'battery');
     fillRect(sim, sx(342), sy(194), sx(410), sy(197), 'copper_wire');
     fillRect(sim, sx(410), sy(190), sx(420), sy(200), 'spark_emitter');
-    fillRect(sim, sx(380), sy(198), sx(392), sy(208), 'heater_coil');
+    fillRect(sim, sx(380), sy(197), sx(392), sy(208), 'heater_coil');
   } else if (id === 'glacial_quarry') {
     // High glacier canyon + frozen basin + terraced mineral ore quarry + geothermal seam
     for (let x = 0; x < WORLD_WIDTH; x++) {

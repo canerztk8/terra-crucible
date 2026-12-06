@@ -11,9 +11,9 @@ import { LIGHTING_COMPOSITE_FRAG } from './shaders/lightingCompositeFrag';
 
 export type ViewMode = 'lit' | 'gi' | 'sdf' | 'thermal' | 'pressure' | 'electric' | 'unlit' | 'uv' | 'xray';
 
-// Half-res GI & SDF buffer (256x160 divides cleanly by 1, 2, 4, 8, 16 for 5 Radiance Cascades)
-export const GI_WIDTH = WORLD_WIDTH / 2;   // 256
-export const GI_HEIGHT = WORLD_HEIGHT / 2; // 160
+// Half-res GI & SDF buffer (448x256 divides cleanly by 1, 2, 4, 8, 16 for 5 Radiance Cascades)
+export const GI_WIDTH = WORLD_WIDTH / 2;   // 448
+export const GI_HEIGHT = WORLD_HEIGHT / 2; // 256
 
 export type BackdropId =
   | 'alpine_golden'
@@ -79,9 +79,10 @@ export const BACKDROP_INDEX: Record<BackdropId, number> = {
 };
 
 export interface LightingSettings {
-  sunAngle: number;       // radians, 0.72 = warm afternoon right, 1.57 = noon, -0.3 = night
+  sunAngle: number;       // radians, 0.62 = warm afternoon right, 1.57 = noon, -0.3 = night
   skyIntensity: number;   // 0..2
-  ambientFloor: number;   // 0..0.3
+  ambientFloor: number;   // 0..0.55
+  shadowDepth: number;    // 0..1 (0 = bright open readability, 0.5 = balanced, 1 = deep shadows)
   bounceStrength: number; // 0..1
   intervalLength: number; // 1.0..4.0 (GI px)
   intervalOverlap: number;// 0..0.3
@@ -92,15 +93,16 @@ export interface LightingSettings {
 }
 
 export const DEFAULT_LIGHTING: LightingSettings = {
-  sunAngle: 0.72,
-  skyIntensity: 0.92,
-  ambientFloor: 0.055,
-  bounceStrength: 0.45,
+  sunAngle: 0.62,
+  skyIntensity: 1.05,
+  ambientFloor: 0.24,
+  shadowDepth: 0.48,
+  bounceStrength: 0.56,
   intervalLength: 2.1,
-  intervalOverlap: 0.1,
-  normalStrength: 1.8,
-  bloomIntensity: 0.52,
-  exposure: 1.08,
+  intervalOverlap: 0.12,
+  normalStrength: 1.6,
+  bloomIntensity: 0.46,
+  exposure: 1.12,
   backdrop: 'alpine_golden',
 };
 
@@ -135,8 +137,8 @@ function sampleBlackbody(tempC: number): [number, number, number] {
 
 export class WebGL2Renderer {
   public readonly gl: WebGL2RenderingContext;
-  public readonly usesFloatGI: boolean;
-  public readonly packScale: number;
+  public usesFloatGI: boolean;
+  public packScale: number;
 
   private readonly albedoBuf = new Uint8Array(WORLD_CELLS * 4);
   private readonly emissionBuf = new Uint8Array(WORLD_CELLS * 4);
@@ -264,6 +266,8 @@ export class WebGL2Renderer {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      this.usesFloatGI = false;
+      this.packScale = 0.25;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return { fbo, tex, width, height };
@@ -274,14 +278,14 @@ export class WebGL2Renderer {
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
 
-    // Full simulation data textures
+    // Full 896x512 simulation data textures
     this.albedoTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.emissionTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.metaTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.auxTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.pressureTex = this.createDataTexture(PRESSURE_W, PRESSURE_H, gl.LINEAR);
 
-    // Half-res GI & SDF targets (distTarget stays NEAREST for 16-bit RG unpack!)
+    // Half-res 448x256 JFA SDF + Radiance Cascades GI targets (distTarget stays NEAREST for 16-bit RG unpack!)
     this.jfaPing = this.createFboTarget(GI_WIDTH, GI_HEIGHT, gl.NEAREST, false);
     this.jfaPong = this.createFboTarget(GI_WIDTH, GI_HEIGHT, gl.NEAREST, false);
     this.distTarget = this.createFboTarget(GI_WIDTH, GI_HEIGHT, gl.NEAREST, false);
@@ -469,7 +473,7 @@ export class WebGL2Renderer {
     this.uploadSimTextures(sim);
     gl.bindVertexArray(this.vao);
 
-    // === PASS 1: Half-Res 256x160 JFA Distance Field (8 step passes) ===
+    // === PASS 1: Half-Res 448x256 JFA Distance Field (9 step passes) ===
     gl.useProgram(this.jfaInitProg);
     this.bindTex(0, this.albedoTex, gl.getUniformLocation(this.jfaInitProg, 'uAlbedoTex'));
     this.bindTex(1, this.emissionTex, gl.getUniformLocation(this.jfaInitProg, 'uEmissionTex'));
@@ -581,6 +585,7 @@ export class WebGL2Renderer {
     gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uExposure'), lighting.exposure);
     gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uSunAngle'), lighting.sunAngle);
     gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uSkyIntensity'), lighting.skyIntensity);
+    gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uShadowDepth'), lighting.shadowDepth ?? 0.48);
     gl.uniform1i(
       gl.getUniformLocation(this.compositeProg, 'uBackdropMode'),
       BACKDROP_INDEX[lighting.backdrop ?? 'alpine_golden']

@@ -12,7 +12,7 @@ void main() {
   vec3 em = texture(uEmissionTex, vUv).rgb * 4.0;
   vec3 gi = texture(uGiTex, vUv).rgb / uPackScale;
 
-  vec3 bright = max(vec3(0.0), em - vec3(0.35)) + max(vec3(0.0), gi - vec3(1.15)) * 0.4;
+  vec3 bright = max(vec3(0.0), em - vec3(0.35)) + max(vec3(0.0), gi - vec3(1.65)) * 0.28;
   fragColor = vec4(bright * 0.25, 1.0);
 }
 `;

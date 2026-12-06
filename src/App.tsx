@@ -88,9 +88,10 @@ export const App: React.FC = () => {
       sunAngle: meta.sunAngle,
       skyIntensity: meta.skyIntensity,
       ambientFloor: meta.ambientFloor,
+      shadowDepth: meta.shadowDepth ?? DEFAULT_LIGHTING.shadowDepth,
       backdrop: meta.backdrop,
-      bounceStrength: meta.bounceStrength ?? prev.bounceStrength,
-      bloomIntensity: meta.bloomIntensity ?? prev.bloomIntensity,
+      bounceStrength: meta.bounceStrength ?? DEFAULT_LIGHTING.bounceStrength,
+      bloomIntensity: meta.bloomIntensity ?? DEFAULT_LIGHTING.bloomIntensity,
     }));
   }, [sim]);
 
@@ -212,9 +213,10 @@ export const App: React.FC = () => {
       sunAngle: meta.sunAngle,
       skyIntensity: meta.skyIntensity,
       ambientFloor: meta.ambientFloor,
+      shadowDepth: meta.shadowDepth ?? DEFAULT_LIGHTING.shadowDepth,
       backdrop: meta.backdrop,
-      bounceStrength: meta.bounceStrength ?? prev.bounceStrength,
-      bloomIntensity: meta.bloomIntensity ?? prev.bloomIntensity,
+      bounceStrength: meta.bounceStrength ?? DEFAULT_LIGHTING.bounceStrength,
+      bloomIntensity: meta.bloomIntensity ?? DEFAULT_LIGHTING.bloomIntensity,
     }));
   };
 

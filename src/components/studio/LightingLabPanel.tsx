@@ -18,8 +18,13 @@ export const LightingLabPanel: React.FC<LightingLabPanelProps> = ({
   onOverlayChange,
   onClose,
 }) => {
-  const applyTimePreset = (sunAngle: number, skyIntensity: number, ambientFloor: number) => {
-    onChange({ ...lighting, sunAngle, skyIntensity, ambientFloor });
+  const applyTimePreset = (
+    sunAngle: number,
+    skyIntensity: number,
+    ambientFloor: number,
+    shadowDepth: number
+  ) => {
+    onChange({ ...lighting, sunAngle, skyIntensity, ambientFloor, shadowDepth });
   };
 
   return (
@@ -33,16 +38,16 @@ export const LightingLabPanel: React.FC<LightingLabPanelProps> = ({
         <div className="tc-section">
           <div className="tc-section-title">Atmospheric Time Presets</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-            <button className="tc-cat-pill" onClick={() => applyTimePreset(0.45, 0.85, 0.04)}>
+            <button className="tc-cat-pill" onClick={() => applyTimePreset(0.62, 1.08, 0.24, 0.48)}>
               Golden Hour
             </button>
-            <button className="tc-cat-pill" onClick={() => applyTimePreset(1.35, 1.05, 0.06)}>
+            <button className="tc-cat-pill" onClick={() => applyTimePreset(1.42, 1.18, 0.28, 0.42)}>
               High Noon
             </button>
-            <button className="tc-cat-pill" onClick={() => applyTimePreset(2.65, 0.52, 0.035)}>
+            <button className="tc-cat-pill" onClick={() => applyTimePreset(2.55, 0.72, 0.22, 0.56)}>
               Overcast Dusk
             </button>
-            <button className="tc-cat-pill" onClick={() => applyTimePreset(-0.4, 0.12, 0.015)}>
+            <button className="tc-cat-pill" onClick={() => applyTimePreset(-0.35, 0.22, 0.16, 0.68)}>
               Subterranean Night
             </button>
             <button className="tc-cat-pill" onClick={() => onChange({ ...DEFAULT_LIGHTING })}>
@@ -57,13 +62,14 @@ export const LightingLabPanel: React.FC<LightingLabPanelProps> = ({
             [
               ['Sun Angle (rad)', 'sunAngle', -0.6, 3.14, 0.02],
               ['Sky & Sun Intensity', 'skyIntensity', 0, 1.8, 0.02],
-              ['Ambient Floor', 'ambientFloor', 0, 0.25, 0.005],
+              ['Ambient Floor', 'ambientFloor', 0, 0.55, 0.01],
+              ['Shadow Depth', 'shadowDepth', 0, 1.0, 0.02],
               ['GI Color Bounce', 'bounceStrength', 0, 1.0, 0.02],
               ['Cascade Interval (px)', 'intervalLength', 1.0, 3.5, 0.05],
               ['Interval Overlap', 'intervalOverlap', 0, 0.35, 0.01],
               ['2.5D Normal Relief', 'normalStrength', 0, 4.0, 0.1],
               ['HDR Bloom', 'bloomIntensity', 0, 1.4, 0.02],
-              ['ACES Exposure', 'exposure', 0.4, 2.0, 0.02],
+              ['Filmic Exposure', 'exposure', 0.4, 2.0, 0.02],
             ] as const
           ).map(([label, key, min, max, step]) => (
             <div className="tc-slider-row" key={key}>
