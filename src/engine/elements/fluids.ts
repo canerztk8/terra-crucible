@@ -282,7 +282,7 @@ export const FLUID_ELEMENTS: ElementSpec[] = [
     viscosity: 0.06,
     dispersion: 5,
     repose: 0.05,
-    thermal: { conductivity: 0.82, specificHeat: 0.14, freezePoint: -39, freezeInto: 'lead', boilPoint: 357, boilInto: 'dense_smoke', flammability: 0, burnTemp: 0, burnRate: 0 },
+    thermal: { conductivity: 0.82, specificHeat: 0.14, boilPoint: 357, boilInto: 'dense_smoke', flammability: 0, burnTemp: 0, burnRate: 0 },
     electrical: { conductivity: 0.92, resistance: 0.08 },
     mechanical: { hardness: 0, blastResistance: 2, porosity: 0, corrodible: 0 },
     optical: { opacity: 1, emission: [0, 0, 0], metallic: 0.96, roughness: 0.06, blackbody: true },

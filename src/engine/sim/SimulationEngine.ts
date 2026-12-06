@@ -222,50 +222,58 @@ export class SimulationEngine {
               }
             }
 
-            // B. Thermal conduction (4-neighbor Fourier diffusion + ambient relaxation)
+            // B. Thermal conduction (4-neighbor Fourier diffusion with harmonic heat capacity for unconditional stability)
             let curT = temp[idx];
             const kSelf = reg.thermalCond[m];
-            const cSelf = reg.specificHeat[m];
+            const cSelf = Math.max(0.2, reg.specificHeat[m]);
             let heatFlux = 0;
 
             if (x > 0) {
               const ni = idx - 1;
               const nm = matId[ni];
               const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
-              const dT = (temp[ni] - curT) * k * 0.22;
-              heatFlux += dT;
-              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
-              if (Math.abs(dT) > 0.25) g.markDirty(x - 1, y);
+              const cN = Math.max(0.2, reg.specificHeat[nm]);
+              const cEff = (cSelf * cN) / (cSelf + cN);
+              const dQ = (temp[ni] - curT) * k * 0.22 * cEff;
+              heatFlux += dQ;
+              temp[ni] -= dQ / cN;
+              if (Math.abs(dQ) > 0.08) g.markDirty(x - 1, y);
             }
             if (x < WORLD_WIDTH - 1) {
               const ni = idx + 1;
               const nm = matId[ni];
               const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
-              const dT = (temp[ni] - curT) * k * 0.22;
-              heatFlux += dT;
-              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
-              if (Math.abs(dT) > 0.25) g.markDirty(x + 1, y);
+              const cN = Math.max(0.2, reg.specificHeat[nm]);
+              const cEff = (cSelf * cN) / (cSelf + cN);
+              const dQ = (temp[ni] - curT) * k * 0.22 * cEff;
+              heatFlux += dQ;
+              temp[ni] -= dQ / cN;
+              if (Math.abs(dQ) > 0.08) g.markDirty(x + 1, y);
             }
             if (y > 0) {
               const ni = idx - WORLD_WIDTH;
               const nm = matId[ni];
               const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
-              const dT = (temp[ni] - curT) * k * 0.22;
-              heatFlux += dT;
-              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
-              if (Math.abs(dT) > 0.25) g.markDirty(x, y - 1);
+              const cN = Math.max(0.2, reg.specificHeat[nm]);
+              const cEff = (cSelf * cN) / (cSelf + cN);
+              const dQ = (temp[ni] - curT) * k * 0.22 * cEff;
+              heatFlux += dQ;
+              temp[ni] -= dQ / cN;
+              if (Math.abs(dQ) > 0.08) g.markDirty(x, y - 1);
             }
             if (y < WORLD_HEIGHT - 1) {
               const ni = idx + WORLD_WIDTH;
               const nm = matId[ni];
               const k = Math.min(kSelf, reg.thermalCond[nm] || 0.04);
-              const dT = (temp[ni] - curT) * k * 0.22;
-              heatFlux += dT;
-              temp[ni] -= dT / Math.max(0.2, reg.specificHeat[nm]);
-              if (Math.abs(dT) > 0.25) g.markDirty(x, y + 1);
+              const cN = Math.max(0.2, reg.specificHeat[nm]);
+              const cEff = (cSelf * cN) / (cSelf + cN);
+              const dQ = (temp[ni] - curT) * k * 0.22 * cEff;
+              heatFlux += dQ;
+              temp[ni] -= dQ / cN;
+              if (Math.abs(dQ) > 0.08) g.markDirty(x, y + 1);
             }
 
-            curT += heatFlux / Math.max(0.2, cSelf);
+            curT += heatFlux / cSelf;
             // Gentle radiative cooling / warming toward ambient (geothermal maintenance for deep magma)
             if (m === this.magmaId && y >= WORLD_HEIGHT - 72 && curT > 960) {
               curT += (1380 - curT) * 0.025;
@@ -566,31 +574,40 @@ export class SimulationEngine {
                 }
               }
             } else if (state === 2) {
-              // LIQUID: fall, sink through lighter fluids, or disperse sideways up to dispersion
+              // LIQUID: gravity, buoyancy (sinks under lighter liquids/gases AND buoyant light powders),
+              // and bidirectional hydrostatic leveling with persistent flow momentum (prevents water mountains!)
               if (g.fastRand() < reg.viscosity[m] * 0.65) {
                 g.markDirty(x, y);
                 continue;
               }
+
+              const canDisplace = (tm: number): boolean => {
+                if (tm === 0) return true;
+                const ts = reg.stateCode[tm];
+                if (ts >= 2) return selfDensity > reg.density[tm] + 10;
+                if (ts === 1) return selfDensity > reg.density[tm] + 50; // light powders (snow, sawdust, charcoal) float!
+                return false;
+              };
+
+              // Persistent horizontal flow preference stored in vx (±0.35, below ballistic threshold 0.9)
+              const prevVx = g.vx[idx];
+              const flowDir = prevVx > 0.05 ? 1 : prevVx < -0.05 ? -1 : g.fastRand() < 0.5 ? 1 : -1;
+
               if (y < WORLD_HEIGHT - 1) {
                 const belowIdx = idx + WORLD_WIDTH;
-                if (rigidMask[belowIdx] === 0) {
-                  const bm = matId[belowIdx];
-                  const bState = reg.stateCode[bm];
-                  if (bm === 0 || (bState >= 2 && selfDensity > reg.density[bm] + 10)) {
-                    g.swapCells(idx, x, y, belowIdx, x, y + 1);
-                    continue;
-                  }
+                if (rigidMask[belowIdx] === 0 && frozenMask[belowIdx] === 0 && canDisplace(matId[belowIdx])) {
+                  g.swapCells(idx, x, y, belowIdx, x, y + 1);
+                  continue;
                 }
-                const dir = g.fastRand() < 0.5 ? 1 : -1;
                 let moved = false;
                 for (let attempt = 0; attempt < 2; attempt++) {
-                  const dx = attempt === 0 ? dir : -dir;
+                  const dx = attempt === 0 ? flowDir : -flowDir;
                   const nx = x + dx;
                   if (nx < 0 || nx >= WORLD_WIDTH) continue;
                   const diagIdx = idx + WORLD_WIDTH + dx;
-                  if (rigidMask[diagIdx] !== 0) continue;
-                  const dm = matId[diagIdx];
-                  if (dm === 0 || (reg.stateCode[dm] >= 2 && selfDensity > reg.density[dm] + 10)) {
+                  if (rigidMask[diagIdx] !== 0 || frozenMask[diagIdx] !== 0) continue;
+                  if (canDisplace(matId[diagIdx])) {
+                    g.vx[idx] = dx * 0.35;
                     g.swapCells(idx, x, y, diagIdx, nx, y + 1);
                     moved = true;
                     break;
@@ -598,27 +615,56 @@ export class SimulationEngine {
                 }
                 if (moved) continue;
               }
-              // Horizontal dispersion along flat surface
-              const disp = Math.max(1, reg.dispersion[m]);
-              const dir = g.fastRand() < 0.5 ? 1 : -1;
-              let bestX = x;
-              for (let s = 1; s <= disp; s++) {
-                const nx = x + dir * s;
-                if (nx < 0 || nx >= WORLD_WIDTH) break;
-                const si = rowOffset + nx;
-                if (rigidMask[si] !== 0) break;
-                const sm = matId[si];
-                if (sm === 0 || (reg.stateCode[sm] >= 2 && selfDensity > reg.density[sm] + 15)) {
-                  bestX = nx;
-                } else {
-                  break;
+
+              // Bidirectional hydrostatic horizontal leveling
+              const hasLiquidAbove = y > 0 && reg.stateCode[matId[idx - WORLD_WIDTH]] === 2;
+              const baseDisp = Math.max(1, reg.dispersion[m]);
+              const disp = hasLiquidAbove && reg.viscosity[m] < 0.25 ? Math.min(16, baseDisp * 2) : baseDisp;
+
+              const scanHorizontal = (dir: number): { targetX: number; dropDown: boolean } => {
+                let bestX = x;
+                for (let s = 1; s <= disp; s++) {
+                  const nx = x + dir * s;
+                  if (nx < 0 || nx >= WORLD_WIDTH) break;
+                  const si = rowOffset + nx;
+                  if (rigidMask[si] !== 0 || frozenMask[si] !== 0) break;
+                  const sm = matId[si];
+                  if (sm === 0 || reg.stateCode[sm] >= 3) {
+                    bestX = nx;
+                    // Stop at first ledge drop-off so water cascades smoothly down instead of flying across air
+                    if (y < WORLD_HEIGHT - 1) {
+                      const dropIdx = si + WORLD_WIDTH;
+                      if (rigidMask[dropIdx] === 0 && frozenMask[dropIdx] === 0 && canDisplace(matId[dropIdx])) {
+                        return { targetX: nx, dropDown: true };
+                      }
+                    }
+                  } else {
+                    break;
+                  }
                 }
+                return { targetX: bestX, dropDown: false };
+              };
+
+              let chosenDir = flowDir;
+              let res = scanHorizontal(flowDir);
+              if (res.targetX === x) {
+                chosenDir = -flowDir;
+                res = scanHorizontal(-flowDir);
               }
-              if (bestX !== x) {
-                g.swapCells(idx, x, y, rowOffset + bestX, bestX, y);
+
+              if (res.targetX !== x) {
+                g.vx[idx] = chosenDir * 0.35;
+                if (res.dropDown && y < WORLD_HEIGHT - 1) {
+                  g.swapCells(idx, x, y, (y + 1) * WORLD_WIDTH + res.targetX, res.targetX, y + 1);
+                } else {
+                  g.swapCells(idx, x, y, rowOffset + res.targetX, res.targetX, y);
+                }
+              } else {
+                // Reverse stored flow direction upon hitting a container wall
+                g.vx[idx] = -flowDir * 0.35;
               }
             } else {
-              // GAS / PLASMA: buoyancy relative to Air (1.225 kg/m^3) + PressureField wind!
+              // GAS / PLASMA: buoyancy relative to Air (1.225 kg/m^3) + PressureField wind + bidirectional diffusion
               const [wx, wy] = this.pressure.sampleWindAt(x, y);
               const buoyantRise = selfDensity < 1.225 || curT > 95;
               const targetDy = wy < -0.5 ? -1 : wy > 0.5 ? 1 : buoyantRise ? -1 : 1;
@@ -637,7 +683,7 @@ export class SimulationEngine {
 
               if (nx >= 0 && nx < WORLD_WIDTH && ny >= 0 && ny < WORLD_HEIGHT) {
                 const ni = ny * WORLD_WIDTH + nx;
-                if (rigidMask[ni] === 0) {
+                if (rigidMask[ni] === 0 && frozenMask[ni] === 0) {
                   const nm = matId[ni];
                   if (
                     nm === 0 ||
@@ -650,12 +696,17 @@ export class SimulationEngine {
                   }
                 }
               }
-              // Sideways diffusion
-              const sx = x + targetDx;
-              if (sx >= 0 && sx < WORLD_WIDTH) {
+              // Bidirectional sideways diffusion (prevents heavy/light gases freezing in mounds or stalactites)
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const dx = attempt === 0 ? targetDx : -targetDx;
+                const sx = x + dx;
+                if (sx < 0 || sx >= WORLD_WIDTH) continue;
                 const si = rowOffset + sx;
-                if (rigidMask[si] === 0 && matId[si] === 0) {
+                if (rigidMask[si] !== 0 || frozenMask[si] !== 0) continue;
+                const sm = matId[si];
+                if (sm === 0 || (reg.stateCode[sm] >= 3 && sm !== m && g.fastRand() < 0.35)) {
                   g.swapCells(idx, x, y, si, sx, y);
+                  break;
                 }
               }
             }

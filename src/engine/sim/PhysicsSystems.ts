@@ -95,6 +95,13 @@ export class PhysicsSystems {
     spongeRock: number;
     pistonArm: number;
     graphite: number;
+    soil: number;
+    leaf: number;
+    dryLeaf: number;
+    moss: number;
+    algae: number;
+    pineWood: number;
+    bark: number;
   };
 
   constructor(private readonly registry: ElementRegistry) {
@@ -166,6 +173,13 @@ export class PhysicsSystems {
       spongeRock: r.getId('sponge_rock'),
       pistonArm: r.getId('piston_arm'),
       graphite: r.getId('graphite'),
+      soil: r.getId('soil'),
+      leaf: r.getId('leaf'),
+      dryLeaf: r.getId('dry_leaf'),
+      moss: r.getId('moss'),
+      algae: r.getId('algae'),
+      pineWood: r.getId('pine_wood'),
+      bark: r.getId('bark'),
     };
   }
 
@@ -464,21 +478,21 @@ export class PhysicsSystems {
       }
     }
 
-    // 12. Plant Roots & Ash Soil Fertilization (#25, #26)
-    if (m === this.ids.root) {
-      this.stepRoot(grid, x, y, idx);
-      return true;
-    }
-    if (m === this.ids.seed && y < WORLD_HEIGHT - 1) {
-      const belowM = grid.matId[idx + WORLD_WIDTH];
-      if ((belowM === this.ids.dirt || belowM === this.ids.humus || belowM === this.ids.mud) && grid.fastRand() < 0.03) {
-        grid.setCell(x, y + 1, this.ids.root, grid.temp[idx]);
-        if (y > 0 && grid.matId[idx - WORLD_WIDTH] === 0) {
-          grid.setCell(x, y - 1, this.ids.grass, grid.temp[idx]);
-        }
+    // 12. Living Plant Biology, Root Hydrotropism & Ash Soil Fertilization (#25, #26)
+    if (
+      m === this.ids.root ||
+      m === this.ids.seed ||
+      m === this.ids.grass ||
+      m === this.ids.vine ||
+      m === this.ids.leaf ||
+      m === this.ids.moss ||
+      m === this.ids.algae
+    ) {
+      if (this.stepBiology(grid, x, y, idx, m)) {
+        return true;
       }
     }
-    if (m === this.ids.ash && y < WORLD_HEIGHT - 1 && grid.matId[idx + WORLD_WIDTH] === this.ids.dirt && grid.fastRand() < 0.04) {
+    if (m === this.ids.ash && y < WORLD_HEIGHT - 1 && (grid.matId[idx + WORLD_WIDTH] === this.ids.dirt || grid.matId[idx + WORLD_WIDTH] === this.ids.soil) && grid.fastRand() < 0.04) {
       grid.setCell(x, y + 1, this.ids.humus, grid.temp[idx]);
       grid.setCell(x, y, 0, grid.temp[idx]);
       return true;
@@ -1046,13 +1060,10 @@ export class PhysicsSystems {
     const [wx] = pressure.sampleWindAt(x, y);
     const windDx = Math.abs(wx) > 0.25 ? (wx > 0 ? 1 : -1) : (grid.tickCount & 7) === 0 ? 1 : 0;
 
-    // Coalesce rain droplets gently
+    // Coalesce into a raindrop while conserving mass (consumes the cloud vapor cell itself!)
     if (grid.fastRand() < 0.0045 && y < WORLD_HEIGHT - 2) {
-      const belowIdx = idx + WORLD_WIDTH;
-      if (grid.matId[belowIdx] === 0 && grid.rigidMask[belowIdx] === 0) {
-        grid.setCell(x, y + 1, this.ids.water, 12);
-        return true;
-      }
+      grid.setCell(x, y, this.ids.water, 12);
+      return true;
     }
 
     // Keep clouds suspended gently in upper bands
@@ -1072,9 +1083,198 @@ export class PhysicsSystems {
     return false;
   }
 
+  private isSoilLike(m: number): boolean {
+    return (
+      m === this.ids.dirt ||
+      m === this.ids.soil ||
+      m === this.ids.humus ||
+      m === this.ids.mud
+    );
+  }
+
+  private stepBiology(grid: WorldGrid, x: number, y: number, idx: number, m: number): boolean {
+    const t = grid.temp[idx];
+
+    // Thermal dehydration / heat death for living flora
+    if (m === this.ids.algae) {
+      if (t > 55 && grid.fastRand() < 0.08) {
+        grid.setCell(x, y, this.ids.water, t);
+        return true;
+      }
+      // Sunlit surface-only algal division (stops when deep or locally crowded — never solidifies an entire ocean)
+      if (t >= 8 && t <= 38 && y > 3 && grid.fastRand() < 0.012) {
+        let nearSurface = false;
+        for (let dy = 1; dy <= 3; dy++) {
+          if (grid.matId[(y - dy) * WORLD_WIDTH + x] === 0) {
+            nearSurface = true;
+            break;
+          }
+        }
+        if (nearSurface) {
+          const dir = grid.fastRand() < 0.5 ? 1 : -1;
+          const nx = x + dir;
+          if (nx >= 1 && nx < WORLD_WIDTH - 1) {
+            const ni = y * WORLD_WIDTH + nx;
+            if (grid.matId[ni] === this.ids.water && grid.rigidMask[ni] === 0) {
+              // Require open water nearby so algae forms realistic floating mats rather than solid blocks
+              const farX = nx + dir;
+              if (farX >= 1 && farX < WORLD_WIDTH - 1 && grid.matId[y * WORLD_WIDTH + farX] === this.ids.water) {
+                grid.setCell(nx, y, this.ids.algae, t);
+              }
+            }
+          }
+        }
+      }
+      return false; // algae still floats/flows via liquid kinematics
+    }
+
+    if (m !== this.ids.seed && t > 68 && grid.fastRand() < 0.06) {
+      grid.setCell(x, y, this.ids.dryLeaf, t);
+      return true;
+    }
+
+    if (m === this.ids.root) {
+      this.stepRoot(grid, x, y, idx);
+      return true;
+    }
+
+    // Seed germination: requires temperate range (4..42°C), soil below, AND moisture
+    if (m === this.ids.seed) {
+      if (t >= 4 && t <= 42 && y > 1 && y < WORLD_HEIGHT - 1) {
+        const belowIdx = idx + WORLD_WIDTH;
+        const belowM = grid.matId[belowIdx];
+        if (this.isSoilLike(belowM)) {
+          const hasMoisture =
+            belowM === this.ids.mud ||
+            belowM === this.ids.humus ||
+            grid.energy[belowIdx] > 15 ||
+            (x > 0 && grid.matId[idx - 1] === this.ids.water) ||
+            (x < WORLD_WIDTH - 1 && grid.matId[idx + 1] === this.ids.water) ||
+            grid.matId[idx - WORLD_WIDTH] === this.ids.water;
+          if (hasMoisture) {
+            grid.markDirty(x, y);
+            if (grid.fastRand() < 0.04) {
+              // Consume seed into sprout and send root into soil below
+              grid.setCell(x, y, this.ids.vine, t);
+              grid.setCell(x, y + 1, this.ids.root, t);
+              return true;
+            }
+          }
+        }
+      }
+      return false; // ungerminated seed still falls as a powder
+    }
+
+    // Grass / Vine / Moss: bounded growth into air when hydrated (never converts lakes into solid plant blocks!)
+    if (t < 4 || t > 42 || y < 2 || y >= WORLD_HEIGHT - 2 || x < 1 || x >= WORLD_WIDTH - 1) {
+      return false;
+    }
+
+    if (m === this.ids.grass) {
+      // Absorb adjacent water droplet to fuel bounded turf growth on soil
+      const dirs: Array<[number, number]> = [[x, y - 1], [x - 1, y], [x + 1, y]];
+      for (const [wx, wy] of dirs) {
+        const wi = wy * WORLD_WIDTH + wx;
+        if (grid.matId[wi] === this.ids.water && grid.fastRand() < 0.04) {
+          grid.setCell(wx, wy, 0, t); // consume water
+          // Grow at most 3 px above soil, or spread horizontally onto adjacent bare soil
+          let soilBelow = false;
+          for (let d = 1; d <= 3 && y + d < WORLD_HEIGHT; d++) {
+            const bm = grid.matId[(y + d) * WORLD_WIDTH + x];
+            if (this.isSoilLike(bm)) {
+              soilBelow = true;
+              break;
+            }
+            if (bm !== this.ids.grass) break;
+          }
+          if (soilBelow && grid.matId[idx - WORLD_WIDTH] === 0 && grid.fastRand() < 0.45) {
+            grid.setCell(x, y - 1, this.ids.grass, t);
+          } else {
+            const sx = x + (grid.fastRand() < 0.5 ? 1 : -1);
+            if (sx >= 1 && sx < WORLD_WIDTH - 1) {
+              const si = y * WORLD_WIDTH + sx;
+              if (grid.matId[si] === 0 && this.isSoilLike(grid.matId[si + WORLD_WIDTH])) {
+                grid.setCell(sx, y, this.ids.grass, t);
+              }
+            }
+          }
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (m === this.ids.vine) {
+      // Vine consumes adjacent water and grows upward/outward into air (max energy/length cap = 10)
+      const dirs: Array<[number, number]> = [[x, y - 1], [x - 1, y], [x + 1, y], [x, y + 1]];
+      for (const [wx, wy] of dirs) {
+        const wi = wy * WORLD_WIDTH + wx;
+        if (grid.matId[wi] === this.ids.water && grid.fastRand() < 0.05) {
+          grid.setCell(wx, wy, 0, t);
+          if (grid.energy[idx] < 10) {
+            const gx = x + (grid.fastRandInt(3) - 1);
+            const gy = y - 1;
+            if (gx >= 1 && gx < WORLD_WIDTH - 1 && gy >= 1) {
+              const gi = gy * WORLD_WIDTH + gx;
+              if (grid.matId[gi] === 0 && grid.rigidMask[gi] === 0) {
+                const isTip = grid.energy[idx] >= 6 && grid.fastRand() < 0.45;
+                grid.setCell(gx, gy, isTip ? this.ids.leaf : this.ids.vine, t);
+                grid.energy[gi] = grid.energy[idx] + 1;
+                grid.energy[idx]++;
+              }
+            }
+          }
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (m === this.ids.moss && t <= 35) {
+      // Moss only colonizes damp solid surfaces (stone/limestone/wood/bark) facing air, never open water
+      const dirs: Array<[number, number]> = [[x, y - 1], [x - 1, y], [x + 1, y], [x, y + 1]];
+      for (const [wx, wy] of dirs) {
+        const wi = wy * WORLD_WIDTH + wx;
+        if (grid.matId[wi] === this.ids.water && grid.fastRand() < 0.03) {
+          grid.setCell(wx, wy, 0, t);
+          const ox = x + (grid.fastRandInt(3) - 1);
+          const oy = y + (grid.fastRandInt(3) - 1);
+          if (ox >= 1 && ox < WORLD_WIDTH - 1 && oy >= 1 && oy < WORLD_HEIGHT - 1) {
+            const oi = oy * WORLD_WIDTH + ox;
+            if (grid.matId[oi] === 0) {
+              // Must touch a solid substrate
+              const touchesSubstrate =
+                grid.matId[oi + WORLD_WIDTH] === this.ids.stone ||
+                grid.matId[oi + WORLD_WIDTH] === this.ids.limestone ||
+                grid.matId[oi + WORLD_WIDTH] === this.ids.oakWood ||
+                grid.matId[oi + WORLD_WIDTH] === this.ids.pineWood ||
+                grid.matId[oi + WORLD_WIDTH] === this.ids.bark ||
+                grid.matId[oi - 1] === this.ids.stone ||
+                grid.matId[oi + 1] === this.ids.stone;
+              if (touchesSubstrate) {
+                grid.setCell(ox, oy, this.ids.moss, t);
+              }
+            }
+          }
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   private stepRoot(grid: WorldGrid, x: number, y: number, idx: number): void {
-    if (grid.fastRand() > 0.03) return;
-    // Grow toward water or deeper humus/dirt (#26 hydrotropism)
+    const t = grid.temp[idx];
+    if (t < 2 || t > 45 || grid.energy[idx] >= 5) return;
+
+    // Keep active growing root tips awake until they reach maturity
+    if (grid.fastRand() > 0.035) {
+      if ((grid.tickCount & 3) === 0) grid.markDirty(x, y);
+      return;
+    }
+
+    // Grow toward groundwater inside subterranean soil/dirt/humus/mud/wet_sand (never through empty air!)
     let bestDx = 0;
     let bestDy = 1;
     let foundWater = false;
@@ -1098,12 +1298,10 @@ export class PhysicsSystems {
     if (tx >= 1 && tx < WORLD_WIDTH - 1 && ty >= 1 && ty < WORLD_HEIGHT - 1) {
       const ti = ty * WORLD_WIDTH + tx;
       const tm = grid.matId[ti];
-      if (tm === 0 || tm === this.ids.dirt || tm === this.ids.humus || tm === this.ids.mud) {
-        if (grid.energy[idx] < 4) {
-          grid.energy[idx]++;
-          grid.setCell(tx, ty, this.ids.root, grid.temp[idx]);
-          grid.energy[ti] = grid.energy[idx];
-        }
+      if (this.isSoilLike(tm) || tm === this.ids.wetSand) {
+        grid.energy[idx]++;
+        grid.setCell(tx, ty, this.ids.root, t);
+        grid.energy[ti] = grid.energy[idx];
       }
     }
   }

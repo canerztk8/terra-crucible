@@ -626,4 +626,181 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
     }
     expect(maxHeaterTemp).toBeGreaterThan(22);
   });
+
+  it('levels stacked water flat via hydrostatics without forming mountains and floats light powders', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const waterId = sim.registry.getId('water');
+    const sawdustId = sim.registry.getId('sawdust');
+
+    // Wide flat stone floor (220 px wide) with end walls
+    for (let x = 200; x <= 420; x++) {
+      sim.grid.setCellByKey(x, 300, 'stone');
+      sim.grid.setCellByKey(x, 301, 'stone');
+    }
+    for (let y = 240; y <= 300; y++) {
+      sim.grid.setCellByKey(200, y, 'stone');
+      sim.grid.setCellByKey(420, y, 'stone');
+    }
+
+    // Stack a tall 20x36 column of water (720 cells) in the center
+    let initialWater = 0;
+    for (let y = 264; y < 300; y++) {
+      for (let x = 300; x < 320; x++) {
+        sim.grid.setCell(x, y, waterId);
+        initialWater++;
+      }
+    }
+
+    for (let i = 0; i < 160; i++) sim.step();
+
+    let minX = WORLD_WIDTH;
+    let maxX = 0;
+    let minY = 512;
+    let maxY = 0;
+    let remainingWater = 0;
+    for (let y = 240; y < 300; y++) {
+      for (let x = 201; x < 420; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === waterId) {
+          remainingWater++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    const finalHeight = maxY - minY + 1;
+    const finalWidth = maxX - minX + 1;
+    expect(remainingWater).toBe(initialWater);
+    expect(finalHeight).toBeLessThanOrEqual(8); // flattened from 36 px tall!
+    expect(finalWidth).toBeGreaterThanOrEqual(110); // spread wide across the floor!
+
+    // Light powder (sawdust, 320 kg/m³) submerged under water floats upward
+    for (let x = 500; x <= 510; x++) sim.grid.setCellByKey(x, 300, 'glass');
+    for (let y = 285; y <= 300; y++) {
+      sim.grid.setCellByKey(500, y, 'glass');
+      sim.grid.setCellByKey(510, y, 'glass');
+    }
+    for (let x = 501; x < 510; x++) {
+      sim.grid.setCell(x, 299, sawdustId);
+      for (let y = 292; y < 299; y++) sim.grid.setCell(x, y, waterId);
+    }
+    for (let i = 0; i < 45; i++) sim.step();
+    let sawdustSumY = 0;
+    let sawdustCount = 0;
+    let waterSumY = 0;
+    let waterCount = 0;
+    for (let y = 285; y < 300; y++) {
+      for (let x = 501; x < 510; x++) {
+        const m = sim.grid.matId[y * WORLD_WIDTH + x];
+        if (m === sawdustId) { sawdustSumY += y; sawdustCount++; }
+        if (m === waterId) { waterSumY += y; waterCount++; }
+      }
+    }
+    expect(sawdustCount).toBeGreaterThan(0);
+    expect(sawdustSumY / sawdustCount).toBeLessThan(waterSumY / waterCount);
+  });
+
+  it('conserves thermal stability, prevents wet_wood water deletion, and conserves cloud rain mass', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const waterId = sim.registry.getId('water');
+    const cloudId = sim.registry.getId('cloud_vapor');
+
+    // 1. Low-specific-heat mercury thermal conduction never overshoots bounds [20, 150]
+    for (let x = 100; x <= 106; x++) sim.grid.setCellByKey(x, 200, 'glass');
+    for (let y = 196; y <= 200; y++) {
+      sim.grid.setCellByKey(100, y, 'glass');
+      sim.grid.setCellByKey(106, y, 'glass');
+    }
+    sim.grid.setCellByKey(102, 199, 'mercury', 150);
+    sim.grid.setCellByKey(103, 199, 'mercury', 20);
+    for (let i = 0; i < 30; i++) {
+      sim.step();
+      for (let x = 101; x <= 105; x++) {
+        const t = sim.grid.temp[199 * WORLD_WIDTH + x];
+        expect(t).toBeGreaterThanOrEqual(19.5);
+        expect(t).toBeLessThanOrEqual(150.5);
+      }
+    }
+
+    // 2. wet_wood does NOT infinitely eat water
+    for (let x = 140; x <= 146; x++) sim.grid.setCellByKey(x, 200, 'wet_wood');
+    for (let y = 195; y <= 200; y++) {
+      sim.grid.setCellByKey(140, y, 'glass');
+      sim.grid.setCellByKey(146, y, 'glass');
+    }
+    for (let x = 141; x <= 145; x++) sim.grid.setCell(x, 199, waterId);
+    for (let i = 0; i < 60; i++) sim.step();
+    let remainingWater = 0;
+    for (let y = 195; y <= 199; y++) {
+      for (let x = 141; x <= 145; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === waterId) remainingWater++;
+      }
+    }
+    expect(remainingWater).toBe(5);
+
+    // 3. Cloud precipitation conserves mass (cloud_vapor + water <= initial cloud cells)
+    for (let x = 300; x < 320; x++) {
+      sim.grid.setCell(x, 40, cloudId, 12);
+    }
+    for (let i = 0; i < 200; i++) sim.step();
+    let totalH2O = 0;
+    for (let y = 0; y < 512; y++) {
+      for (let x = 250; x < 380; x++) {
+        const m = sim.grid.matId[y * WORLD_WIDTH + x];
+        if (m === cloudId || m === waterId) totalH2O++;
+      }
+    }
+    expect(totalH2O).toBeLessThanOrEqual(20);
+  });
+
+  it('enforces bounded realistic biology (no ocean-to-grass takeover, moisture-gated germination, heat wilting)', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const waterId = sim.registry.getId('water');
+    const grassId = sim.registry.getId('grass');
+    const dryLeafId = sim.registry.getId('dry_leaf');
+
+    // 1. Single grass pixel next to a 100-cell water pool must NOT convert the pool into solid grass
+    for (let x = 100; x <= 121; x++) sim.grid.setCellByKey(x, 210, 'glass');
+    for (let y = 200; y <= 210; y++) {
+      sim.grid.setCellByKey(100, y, 'glass');
+      sim.grid.setCellByKey(121, y, 'glass');
+    }
+    for (let y = 205; y < 210; y++) {
+      for (let x = 101; x <= 120; x++) sim.grid.setCell(x, y, waterId);
+    }
+    sim.grid.setCell(101, 204, grassId);
+
+    // 2. Dry seed on dry dirt stays seed (does NOT germinate without moisture)
+    for (let x = 198; x <= 202; x++) sim.grid.setCellByKey(x, 210, 'stone');
+    for (let y = 207; y <= 210; y++) {
+      sim.grid.setCellByKey(198, y, 'stone');
+      sim.grid.setCellByKey(202, y, 'stone');
+    }
+    for (let x = 199; x <= 201; x++) sim.grid.setCellByKey(x, 209, 'dirt');
+    sim.grid.setCellByKey(200, 208, 'seed');
+
+    // 3. Overheated grass (110°C) wilts into dry_leaf (tray keeps dry_leaf powder in place)
+    for (let x = 259; x <= 261; x++) sim.grid.setCellByKey(x, 210, 'stone');
+    sim.grid.setCellByKey(259, 209, 'stone');
+    sim.grid.setCellByKey(261, 209, 'stone');
+    sim.grid.setCell(260, 209, grassId, 110);
+
+    for (let i = 0; i < 80; i++) {
+      sim.grid.temp[209 * WORLD_WIDTH + 260] = 110;
+      sim.grid.markDirty(260, 209);
+      sim.step();
+    }
+
+    let grassCount = 0;
+    for (let y = 200; y < 210; y++) {
+      for (let x = 101; x <= 120; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === grassId) grassCount++;
+      }
+    }
+    expect(grassCount).toBeLessThanOrEqual(4); // never turns the pool into grass!
+    expect(sim.grid.matId[208 * WORLD_WIDTH + 200]).toBe(sim.registry.getId('seed')); // dry seed did not germinate
+    expect(sim.grid.matId[209 * WORLD_WIDTH + 260]).toBe(dryLeafId); // overheated grass wilted
+  });
 });
