@@ -276,6 +276,52 @@ export const ElementLabPanel: React.FC<ElementLabPanelProps> = ({
             <Plus size={13} /> Register &amp; Select Element
           </button>
         </div>
+
+        <div className="tc-section">
+          <div className="tc-section-title">Custom Element ModPack (JSON)</div>
+          <div className="tc-controls-row" style={{ gap: 6 }}>
+            <button
+              id="btn-export-modpack"
+              className="tc-btn"
+              style={{ flex: 1, justifyContent: 'center' }}
+              onClick={() => {
+                const pack = registry.exportModPack('terra-custom-pack');
+                const json = JSON.stringify(pack, null, 2);
+                setStatus(`Exported ModPack with ${pack.elements.length} custom elements.`);
+                const ta = document.getElementById('modpack-json-box') as HTMLTextAreaElement | null;
+                if (ta) ta.value = json;
+              }}
+            >
+              Export ModPack
+            </button>
+            <button
+              id="btn-import-modpack"
+              className="tc-btn primary"
+              style={{ flex: 1, justifyContent: 'center' }}
+              onClick={() => {
+                const ta = document.getElementById('modpack-json-box') as HTMLTextAreaElement | null;
+                if (!ta || !ta.value.trim()) return;
+                try {
+                  const parsed = JSON.parse(ta.value);
+                  const res = registry.importModPack(parsed);
+                  onRegistryUpdated();
+                  setStatus(`Imported ${res.addedElements} elements, ${res.addedReactions} reactions from ModPack JSON!`);
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : 'Invalid ModPack JSON');
+                }
+              }}
+            >
+              Import ModPack
+            </button>
+          </div>
+          <textarea
+            id="modpack-json-box"
+            className="tc-input"
+            rows={3}
+            placeholder="Paste ModPack JSON or click Export..."
+            style={{ fontFamily: 'var(--font-mono)', fontSize: 10, resize: 'vertical' }}
+          />
+        </div>
       </div>
     </aside>
   );

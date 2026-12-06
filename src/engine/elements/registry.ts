@@ -1,4 +1,13 @@
-import { CompiledReaction, ElementCategory, ElementDef, ElementSpec, ElementState, ReactionRule } from './types';
+import {
+  CompiledReaction,
+  ElementCategory,
+  ElementDef,
+  ElementSpec,
+  ElementState,
+  MachineryRole,
+  ModPackSpec,
+  ReactionRule,
+} from './types';
 import { GEOLOGY_ELEMENTS } from './geology';
 import { FLUID_ELEMENTS } from './fluids';
 import { METAL_ELEMENTS } from './metals';
@@ -72,9 +81,18 @@ export class ElementRegistry {
   public isIgnitingSource = new Uint8Array(512);
   public isExtinguisher = new Uint8Array(512);
   public isConductiveFluid = new Uint8Array(512);
+  public grainSize = new Uint8Array(512);
+  public defaultPh = new Uint8Array(512);
+  public uvR = new Float32Array(512);
+  public uvG = new Float32Array(512);
+  public uvB = new Float32Array(512);
+  public isFerromagnetic = new Uint8Array(512);
+  public isPorous = new Uint8Array(512);
+  public machineryCode = new Uint8Array(512); // 0=none, 1..18 match MachineryRole
 
   // Precomputed RGB color palette per element ID (up to 4 shades * 3 bytes = 12 bytes/ID)
   public paletteRGB = new Uint8Array(512 * 4 * 3);
+  private builtinCount = 0;
 
   constructor() {
     this.initDefaults();
@@ -98,6 +116,7 @@ export class ElementRegistry {
     for (const spec of allSpecs) {
       this.addElementSpec(spec);
     }
+    this.builtinCount = this.elements.length;
 
     for (const rule of BASE_REACTIONS) {
       this.rules.push({ ...rule });
@@ -153,6 +172,49 @@ export class ElementRegistry {
   public registerReaction(rule: ReactionRule): void {
     this.rules.push({ ...rule });
     this.compileReactions();
+  }
+
+  public exportModPack(name = 'Terra Crucible Custom Mod'): ModPackSpec {
+    const customElements: ElementSpec[] = this.elements
+      .slice(this.builtinCount)
+      .map(({ id: _id, ...spec }) => spec);
+    const baseLen = BASE_REACTIONS.length;
+    const customReactions = this.rules.slice(baseLen);
+    return {
+      name,
+      author: 'Lab Engineer',
+      version: '1.0.0',
+      elements: customElements,
+      reactions: customReactions,
+    };
+  }
+
+  public importModPack(pack: ModPackSpec): { addedElements: number; addedReactions: number } {
+    let addedElements = 0;
+    let addedReactions = 0;
+    if (Array.isArray(pack.elements)) {
+      for (const raw of pack.elements) {
+        if (!raw || !raw.key || !raw.name) continue;
+        const exists = this.byKey.has(raw.key);
+        if (exists) {
+          const id = this.getId(raw.key);
+          this.elements[id] = { ...raw, id };
+          this.byKey.set(raw.key, this.elements[id]);
+        } else {
+          this.addElementSpec(raw);
+          addedElements++;
+        }
+      }
+    }
+    if (Array.isArray(pack.reactions)) {
+      for (const r of pack.reactions) {
+        if (!r || !r.a || !r.b) continue;
+        this.rules.push({ ...r });
+        addedReactions++;
+      }
+    }
+    this.compileAll();
+    return { addedElements, addedReactions };
   }
 
   public getId(key: string): number {
@@ -223,6 +285,14 @@ export class ElementRegistry {
       this.isIgnitingSource = new Uint8Array(cap);
       this.isExtinguisher = new Uint8Array(cap);
       this.isConductiveFluid = new Uint8Array(cap);
+      this.grainSize = new Uint8Array(cap);
+      this.defaultPh = new Uint8Array(cap);
+      this.uvR = new Float32Array(cap);
+      this.uvG = new Float32Array(cap);
+      this.uvB = new Float32Array(cap);
+      this.isFerromagnetic = new Uint8Array(cap);
+      this.isPorous = new Uint8Array(cap);
+      this.machineryCode = new Uint8Array(cap);
       this.paletteRGB = new Uint8Array(cap * 4 * 3);
     }
 
@@ -240,6 +310,26 @@ export class ElementRegistry {
       ptc: 4,
       switch: 5,
       fuse: 6,
+    };
+    const machineryMap: Record<MachineryRole, number> = {
+      conveyor_r: 1,
+      conveyor_l: 2,
+      piston: 3,
+      piston_arm: 4,
+      pump: 5,
+      magnet: 6,
+      electromagnet: 7,
+      sprinkler: 8,
+      laser: 9,
+      lens: 10,
+      capacitor: 11,
+      blast_gauge: 12,
+      oscilloscope: 13,
+      gate_and: 14,
+      gate_or: 15,
+      gate_not: 16,
+      gate_xor: 17,
+      gate_latch: 18,
     };
 
     for (const el of this.elements) {
@@ -302,6 +392,74 @@ export class ElementRegistry {
       this.isIgnitingSource[i] = el.tags.includes('fire') || el.tags.includes('molten') || el.tags.includes('plasma') ? 1 : 0;
       this.isExtinguisher[i] = el.tags.includes('extinguish') ? 1 : 0;
       this.isConductiveFluid[i] = el.state === 'liquid' && el.electrical.conductivity >= 0.15 ? 1 : 0;
+
+      // Feature #10 grain size (gravel/concrete_powder larger, silt/ash smaller)
+      this.grainSize[i] =
+        el.mechanical.grainSize ??
+        (el.key === 'gravel' || el.key === 'salt' || el.key === 'sugar'
+          ? 4
+          : el.key === 'silt' || el.key === 'ash' || el.key === 'soot' || el.key === 'sawdust'
+            ? 1
+            : 2);
+
+      // Feature #11 pH assignment (0..140)
+      if (el.defaultPh !== undefined) {
+        this.defaultPh[i] = el.defaultPh;
+      } else if (el.key === 'hcl' || el.key === 'h2so4' || el.key === 'hno3') {
+        this.defaultPh[i] = 10;
+      } else if (el.tags.includes('acid') || el.key === 'vinegar') {
+        this.defaultPh[i] = 28;
+      } else if (el.key === 'lye') {
+        this.defaultPh[i] = 135;
+      } else if (el.key === 'bleach' || el.key === 'quicklime') {
+        this.defaultPh[i] = 120;
+      } else if (el.tags.includes('base') || el.key === 'soap_water' || el.key === 'ammonia') {
+        this.defaultPh[i] = 98;
+      } else {
+        this.defaultPh[i] = 70;
+      }
+
+      // Feature #47 UV Fluorescence signature
+      if (el.optical.uvFluorescence) {
+        this.uvR[i] = el.optical.uvFluorescence[0];
+        this.uvG[i] = el.optical.uvFluorescence[1];
+        this.uvB[i] = el.optical.uvFluorescence[2];
+      } else if (el.key === 'uranium' || el.key === 'neutron') {
+        this.uvR[i] = 0.45;
+        this.uvG[i] = 1.0;
+        this.uvB[i] = 0.12;
+      } else if (el.key === 'spores' || el.key === 'mycelium' || el.key === 'algae') {
+        this.uvR[i] = 0.15;
+        this.uvG[i] = 0.85;
+        this.uvB[i] = 0.55;
+      } else if (el.key === 'quartz' || el.key === 'calcite_speleothem' || el.key === 'sulfur') {
+        this.uvR[i] = 0.35;
+        this.uvG[i] = 0.72;
+        this.uvB[i] = 0.95;
+      } else if (el.key === 'petroleum' || el.key === 'crude_oil' || el.key === 'diesel' || el.key === 'oil') {
+        this.uvR[i] = 0.65;
+        this.uvG[i] = 0.78;
+        this.uvB[i] = 0.22;
+      } else {
+        this.uvR[i] = 0;
+        this.uvG[i] = 0;
+        this.uvB[i] = 0;
+      }
+
+      // Feature #33 ferromagnetism & #2 porosity & #28-35 machinery roles
+      this.isFerromagnetic[i] =
+        el.mechanical.ferromagnetic ||
+        el.key === 'iron' ||
+        el.key === 'steel' ||
+        el.key === 'high_carbon_steel' ||
+        el.key === 'rust' ||
+        el.key === 'bullet_slug' ||
+        el.tags.includes('magnetic')
+          ? 1
+          : 0;
+      this.isPorous[i] =
+        el.mechanical.porosity >= 0.35 || el.tags.includes('porous') ? 1 : 0;
+      this.machineryCode[i] = el.machineryRole ? machineryMap[el.machineryRole] ?? 0 : 0;
 
       // Build 4-variant color table
       const cols = el.colors.length > 0 ? el.colors : ['#808080'];

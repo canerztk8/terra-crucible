@@ -11,9 +11,10 @@ uniform sampler2D uDistTex;
 uniform sampler2D uGiTex;
 uniform sampler2D uBloomTex;
 uniform sampler2D uPressureTex;
+uniform sampler2D uAuxTex;
 
 uniform vec2 uResolution;
-uniform int uViewMode; // 0:lit, 1:gi, 2:sdf, 3:thermal, 4:pressure, 5:electric, 6:unlit
+uniform int uViewMode; // 0:lit, 1:gi, 2:sdf, 3:thermal, 4:pressure, 5:electric, 6:unlit, 7:uv, 8:xray
 uniform float uPackScale;
 uniform float uAmbientFloor;
 uniform float uNormalStrength;
@@ -53,9 +54,14 @@ void main() {
   vec4 alb = texture(uAlbedoTex, vUv);
   vec4 em = texture(uEmissionTex, vUv);
   vec4 meta = texture(uMetaTex, vUv);
+  vec4 aux = texture(uAuxTex, vUv);
   vec4 distData = texture(uDistTex, vUv);
   vec3 gi = texture(uGiTex, vUv).rgb / uPackScale;
   vec3 bloom = texture(uBloomTex, vUv).rgb * 4.0;
+
+  float auxA = floor(aux.a * 255.0 + 0.5);
+  float isFrozen = step(128.0, auxA);
+  float xDens = mod(auxA, 128.0) / 127.0;
 
   // Diagnostic View Modes
   if (uViewMode == 6) {
@@ -86,13 +92,15 @@ void main() {
     return;
   }
   if (uViewMode == 4) {
-    // Eulerian Pressure & Wind Velocity Field
+    // Eulerian Pressure, Wind Velocity & Acoustic Shockwaves
     vec4 p = texture(uPressureTex, vUv);
     float pres = (p.b - 0.5) * 2.0;
     vec3 presCol = pres >= 0.0 ? vec3(0.95, 0.42, 0.18) * pres : vec3(0.18, 0.62, 0.95) * (-pres);
     vec3 velCol = vec3(abs(p.r - 0.5) * 1.4, abs(p.g - 0.5) * 1.4, 0.1);
+    float sh = (p.a < 0.995) ? p.a : 0.0;
+    vec3 shockCol = vec3(0.55, 0.95, 1.0) * sh * 1.15;
     vec3 base = mix(vec3(0.07, 0.08, 0.10), alb.rgb * 0.45, alb.a);
-    fragColor = vec4(base + presCol + velCol, 1.0);
+    fragColor = vec4(base + presCol + velCol + shockCol, 1.0);
     return;
   }
   if (uViewMode == 5) {
@@ -101,6 +109,19 @@ void main() {
     vec3 base = alb.rgb * (0.28 + 0.35 * meta.r);
     vec3 spark = mix(vec3(0.0), vec3(0.45, 0.92, 1.0) * 1.8, chg);
     fragColor = vec4(base + spark + em.rgb * 0.6, 1.0);
+    return;
+  }
+  if (uViewMode == 7) {
+    // Ultraviolet Mineral Fluorescence
+    vec3 uvBase = mix(vec3(0.025, 0.02, 0.07), alb.rgb * 0.16, alb.a);
+    vec3 uvGlow = aux.rgb * 1.85 + em.rgb * 2.4 + bloom * 0.7;
+    fragColor = vec4(pow(acesTonemap((uvBase + uvGlow) * uExposure), vec3(1.0 / 2.2)), 1.0);
+    return;
+  }
+  if (uViewMode == 8) {
+    // X-Ray Attenuation & Radiodensity Contrast
+    vec3 xr = vec3(0.025, 0.04, 0.055) + vec3(0.76, 0.88, 0.96) * pow(xDens, 1.35) + vec3(0.18, 0.25, 0.30) * meta.r * 0.3;
+    fragColor = vec4(clamp(xr, 0.0, 1.0), 1.0);
     return;
   }
 
@@ -180,7 +201,9 @@ void main() {
 
   if (alb.a < 0.02) {
     vec3 finalAir = airBackground + bloom * uBloomIntensity + em.rgb * 4.0;
-    fragColor = vec4(pow(acesTonemap(finalAir * uExposure), vec3(1.0 / 2.2)), 1.0);
+    vec3 airOut = pow(acesTonemap(finalAir * uExposure), vec3(1.0 / 2.2));
+    if (isFrozen > 0.5) airOut = mix(airOut, vec3(0.38, 0.86, 1.0), 0.22);
+    fragColor = vec4(airOut, 1.0);
     return;
   }
 
@@ -216,6 +239,8 @@ void main() {
 
   vec3 hdr = litSurface + em.rgb * 4.0 + bloom * uBloomIntensity;
   vec3 mapped = acesTonemap(hdr * uExposure);
-  fragColor = vec4(pow(mapped, vec3(1.0 / 2.2)), 1.0);
+  vec3 outCol = pow(mapped, vec3(1.0 / 2.2));
+  if (isFrozen > 0.5) outCol = mix(outCol, vec3(0.38, 0.86, 1.0), 0.22);
+  fragColor = vec4(outCol, 1.0);
 }
 `;

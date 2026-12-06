@@ -9,7 +9,7 @@ import { RADIANCE_CASCADE_FRAG } from './shaders/radianceCascadeFrag';
 import { BLOOM_BLUR_FRAG, BLOOM_EXTRACT_FRAG } from './shaders/bloomFrag';
 import { LIGHTING_COMPOSITE_FRAG } from './shaders/lightingCompositeFrag';
 
-export type ViewMode = 'lit' | 'gi' | 'sdf' | 'thermal' | 'pressure' | 'electric' | 'unlit';
+export type ViewMode = 'lit' | 'gi' | 'sdf' | 'thermal' | 'pressure' | 'electric' | 'unlit' | 'uv' | 'xray';
 
 // Half-res GI & SDF buffer (256x160 divides cleanly by 1, 2, 4, 8, 16 for 5 Radiance Cascades)
 export const GI_WIDTH = WORLD_WIDTH / 2;   // 256
@@ -119,6 +119,8 @@ const VIEW_MODE_INDEX: Record<ViewMode, number> = {
   pressure: 4,
   electric: 5,
   unlit: 6,
+  uv: 7,
+  xray: 8,
 };
 
 function sampleBlackbody(tempC: number): [number, number, number] {
@@ -139,11 +141,13 @@ export class WebGL2Renderer {
   private readonly albedoBuf = new Uint8Array(WORLD_CELLS * 4);
   private readonly emissionBuf = new Uint8Array(WORLD_CELLS * 4);
   private readonly metaBuf = new Uint8Array(WORLD_CELLS * 4);
+  private readonly auxBuf = new Uint8Array(WORLD_CELLS * 4);
   private readonly pressureBuf = new Uint8Array(PRESSURE_W * PRESSURE_H * 4);
 
   private albedoTex!: WebGLTexture;
   private emissionTex!: WebGLTexture;
   private metaTex!: WebGLTexture;
+  private auxTex!: WebGLTexture;
   private pressureTex!: WebGLTexture;
 
   private jfaPing!: FboTarget;
@@ -270,13 +274,14 @@ export class WebGL2Renderer {
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
 
-    // Full 512x320 simulation data textures
+    // Full simulation data textures
     this.albedoTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.emissionTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.metaTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
+    this.auxTex = this.createDataTexture(WORLD_WIDTH, WORLD_HEIGHT, gl.NEAREST);
     this.pressureTex = this.createDataTexture(PRESSURE_W, PRESSURE_H, gl.LINEAR);
 
-    // Half-res 256x160 JFA SDF + Radiance Cascades GI targets (distTarget stays NEAREST for 16-bit RG unpack!)
+    // Half-res GI & SDF targets (distTarget stays NEAREST for 16-bit RG unpack!)
     this.jfaPing = this.createFboTarget(GI_WIDTH, GI_HEIGHT, gl.NEAREST, false);
     this.jfaPong = this.createFboTarget(GI_WIDTH, GI_HEIGHT, gl.NEAREST, false);
     this.distTarget = this.createFboTarget(GI_WIDTH, GI_HEIGHT, gl.NEAREST, false);
@@ -301,8 +306,9 @@ export class WebGL2Renderer {
   private uploadSimTextures(sim: SimulationEngine): void {
     const { gl } = this;
     const reg = sim.registry;
-    const { matId, temp, colorVar, charge } = sim.grid;
+    const { matId, temp, colorVar, charge, ph, energy, frozenMask } = sim.grid;
     const palette = reg.paletteRGB;
+    const litmusId = reg.getId('litmus');
 
     for (let y = 0; y < WORLD_HEIGHT; y++) {
       const dstY = WORLD_HEIGHT - 1 - y;
@@ -313,6 +319,7 @@ export class WebGL2Renderer {
         const si = srcRow + x;
         const di4 = (dstRow + x) * 4;
         const m = matId[si];
+        const isFrozenBit = frozenMask[si] ? 128 : 0;
 
         if (m === 0) {
           this.albedoBuf[di4] = 0;
@@ -330,6 +337,11 @@ export class WebGL2Renderer {
           const tNorm = Math.max(0, Math.min(255, ((temp[si] + 200) / 2700) * 255)) | 0;
           this.metaBuf[di4 + 2] = tNorm;
           this.metaBuf[di4 + 3] = 0;
+
+          this.auxBuf[di4] = 0;
+          this.auxBuf[di4 + 1] = 0;
+          this.auxBuf[di4 + 2] = 0;
+          this.auxBuf[di4 + 3] = isFrozenBit;
           continue;
         }
 
@@ -338,9 +350,25 @@ export class WebGL2Renderer {
         const grain = (((cv >> 2) & 15) - 7) * 1.6;
         const pBase = (m * 4 + shade) * 3;
 
-        const r = Math.max(0, Math.min(255, palette[pBase] + grain)) | 0;
-        const g = Math.max(0, Math.min(255, palette[pBase + 1] + grain)) | 0;
-        const b = Math.max(0, Math.min(255, palette[pBase + 2] + grain)) | 0;
+        let r = Math.max(0, Math.min(255, palette[pBase] + grain)) | 0;
+        let g = Math.max(0, Math.min(255, palette[pBase + 1] + grain)) | 0;
+        let b = Math.max(0, Math.min(255, palette[pBase + 2] + grain)) | 0;
+        if (m === litmusId) {
+          const pVal = ph[si];
+          if (pVal < 60) {
+            r = 232;
+            g = 68;
+            b = 82;
+          } else if (pVal > 80) {
+            r = 56;
+            g = 126;
+            b = 236;
+          } else {
+            r = 126;
+            g = 108;
+            b = 206;
+          }
+        }
         const a = Math.max(0, Math.min(255, (reg.opacity[m] * 255) | 0));
 
         this.albedoBuf[di4] = r;
@@ -377,6 +405,13 @@ export class WebGL2Renderer {
         this.metaBuf[di4 + 1] = (reg.roughness[m] * 255) | 0;
         this.metaBuf[di4 + 2] = Math.max(0, Math.min(255, ((cellTemp + 200) / 2700) * 255)) | 0;
         this.metaBuf[di4 + 3] = chg;
+
+        const eBoost = energy[si] > 180 ? 1 : 0;
+        this.auxBuf[di4] = Math.min(255, Math.round((reg.uvR[m] + eBoost * 0.55) * 255));
+        this.auxBuf[di4 + 1] = Math.min(255, Math.round((reg.uvG[m] + eBoost * 0.2) * 255));
+        this.auxBuf[di4 + 2] = Math.min(255, Math.round((reg.uvB[m] + eBoost * 0.65) * 255));
+        const xDens = Math.min(127, Math.round((Math.log1p(Math.max(0, reg.density[m])) / Math.log1p(22000)) * 127));
+        this.auxBuf[di4 + 3] = isFrozenBit | xDens;
       }
     }
 
@@ -389,7 +424,7 @@ export class WebGL2Renderer {
         this.pressureBuf[di4] = Math.max(0, Math.min(255, 127 + pf.vx[si] * 14)) | 0;
         this.pressureBuf[di4 + 1] = Math.max(0, Math.min(255, 127 + pf.vy[si] * 14)) | 0;
         this.pressureBuf[di4 + 2] = Math.max(0, Math.min(255, 127 + pf.pressure[si] * 4)) | 0;
-        this.pressureBuf[di4 + 3] = pf.solid[si] ? 255 : 0;
+        this.pressureBuf[di4 + 3] = pf.solid[si] ? 255 : Math.min(254, Math.round(Math.abs(pf.shock[si]) * 18));
       }
     }
 
@@ -401,6 +436,9 @@ export class WebGL2Renderer {
 
     gl.bindTexture(gl.TEXTURE_2D, this.metaTex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WORLD_WIDTH, WORLD_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, this.metaBuf);
+
+    gl.bindTexture(gl.TEXTURE_2D, this.auxTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WORLD_WIDTH, WORLD_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, this.auxBuf);
 
     gl.bindTexture(gl.TEXTURE_2D, this.pressureTex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PRESSURE_W, PRESSURE_H, gl.RGBA, gl.UNSIGNED_BYTE, this.pressureBuf);
@@ -532,6 +570,7 @@ export class WebGL2Renderer {
     this.bindTex(4, this.activeGiTarget.tex, gl.getUniformLocation(this.compositeProg, 'uGiTex'));
     this.bindTex(5, this.bloomA.tex, gl.getUniformLocation(this.compositeProg, 'uBloomTex'));
     this.bindTex(6, this.pressureTex, gl.getUniformLocation(this.compositeProg, 'uPressureTex'));
+    this.bindTex(7, this.auxTex, gl.getUniformLocation(this.compositeProg, 'uAuxTex'));
 
     gl.uniform2f(gl.getUniformLocation(this.compositeProg, 'uResolution'), WORLD_WIDTH, WORLD_HEIGHT);
     gl.uniform1i(gl.getUniformLocation(this.compositeProg, 'uViewMode'), VIEW_MODE_INDEX[viewMode]);
@@ -555,6 +594,7 @@ export class WebGL2Renderer {
     gl.deleteTexture(this.albedoTex);
     gl.deleteTexture(this.emissionTex);
     gl.deleteTexture(this.metaTex);
+    gl.deleteTexture(this.auxTex);
     gl.deleteTexture(this.pressureTex);
     for (const t of [this.jfaPing, this.jfaPong, this.distTarget, this.rcPing, this.rcPong, this.bounceTarget, this.bloomA, this.bloomB]) {
       gl.deleteFramebuffer(t.fbo);

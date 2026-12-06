@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { defaultRegistry } from './engine/elements/registry';
 import { SimulationEngine } from './engine/sim/SimulationEngine';
+import { SymmetryMode } from './engine/sim/WorldGrid';
 import {
   DEFAULT_NPC_CONFIG,
   NpcSpawnConfig,
@@ -22,8 +23,10 @@ import { AssetForgePanel } from './components/studio/AssetForgePanel';
 import { RigMotionPanel } from './components/studio/RigMotionPanel';
 import { ElementLabPanel } from './components/studio/ElementLabPanel';
 import { LightingLabPanel } from './components/studio/LightingLabPanel';
+import { InstrumentsPanel } from './components/studio/InstrumentsPanel';
 import { ReferenceGalleryModal } from './components/studio/ReferenceGalleryModal';
 import { WorldSetupModal } from './components/WorldSetupModal';
+import { WorldIOModal } from './components/WorldIOModal';
 
 export const App: React.FC = () => {
   const sim = useMemo(() => new SimulationEngine(defaultRegistry), []);
@@ -43,16 +46,22 @@ export const App: React.FC = () => {
   const [brushSize, setBrushSize] = useState(6);
   const [brushShape, setBrushShape] = useState<BrushShape>('circle');
   const [replaceMode, setReplaceMode] = useState(false);
+  const [symmetry, setSymmetry] = useState<SymmetryMode>('none');
+  const [sectorCoord, setSectorCoord] = useState<[number, number]>([0, 0]);
+  const [audioMuted, setAudioMuted] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
 
   const [usesFloatGI, setUsesFloatGI] = useState(true);
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [worldSetupOpen, setWorldSetupOpen] = useState(false);
+  const [worldIOOpen, setWorldIOOpen] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [forgeInitialRef, setForgeInitialRef] = useState<string | null>(null);
   const [refOverlayUrl, setRefOverlayUrl] = useState<string | null>(null);
   const [refOverlayOpacity, setRefOverlayOpacity] = useState(0);
   const [controlKaya, setControlKaya] = useState(false);
+  void historyVersion;
 
   const [telemetry, setTelemetry] = useState<TelemetryData>({
     x: 0,
@@ -99,6 +108,20 @@ export const App: React.FC = () => {
       ) {
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (sim.history.redo(sim.grid, sim.ambientTemp)) setHistoryVersion((v) => v + 1);
+        } else {
+          if (sim.history.undo(sim.grid, sim.ambientTemp)) setHistoryVersion((v) => v + 1);
+        }
+        return;
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        if (sim.history.redo(sim.grid, sim.ambientTemp)) setHistoryVersion((v) => v + 1);
+        return;
+      }
+
       if (e.key === ' ') {
         e.preventDefault();
         setPaused((p) => !p);
@@ -139,6 +162,25 @@ export const App: React.FC = () => {
     };
   }, [controlKaya, sim, selectedId]);
 
+  const handleUndo = () => {
+    if (sim.history.undo(sim.grid, sim.ambientTemp)) {
+      setHistoryVersion((v) => v + 1);
+    }
+  };
+
+  const handleRedo = () => {
+    if (sim.history.redo(sim.grid, sim.ambientTemp)) {
+      setHistoryVersion((v) => v + 1);
+    }
+  };
+
+  const handleSwitchSector = (sx: number, sy: number) => {
+    sim.streaming.switchSector(sim, sx, sy);
+    sim.history.clear();
+    setSectorCoord([sim.streaming.currentSx, sim.streaming.currentSy]);
+    setHistoryVersion((v) => v + 1);
+  };
+
   const handleToggleControlKaya = () => {
     const next = !controlKaya;
     setControlKaya(next);
@@ -160,6 +202,10 @@ export const App: React.FC = () => {
     const activeNpcs = customNpcs ?? npcConfig;
     setPresetId(id);
     setControlKaya(false);
+    sim.streaming.reset();
+    sim.history.clear();
+    setSectorCoord([0, 0]);
+    setHistoryVersion((v) => v + 1);
     const meta = loadPreset(sim, id, activeNpcs);
     setLighting((prev) => ({
       ...prev,
@@ -209,15 +255,24 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         presetId={presetId}
+        canUndo={sim.history.canUndo}
+        canRedo={sim.history.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onOpenWorldSetup={() => setWorldSetupOpen(true)}
+        onOpenWorldIO={() => setWorldIOOpen(true)}
         onResetPreset={() => handleSelectPreset(presetId)}
         onClearWorld={() => {
+          sim.history.pushSnapshot(sim.grid, sim.ambientTemp);
           setControlKaya(false);
           sim.clearAll();
+          setHistoryVersion((v) => v + 1);
         }}
         onOpenGallery={() => setGalleryOpen(true)}
         controlKaya={controlKaya}
         onToggleControlKaya={handleToggleControlKaya}
+        audioMuted={audioMuted}
+        onToggleAudio={() => setAudioMuted(sim.sound.toggleMute())}
       />
 
       <main className="tc-workspace">
@@ -234,6 +289,8 @@ export const App: React.FC = () => {
           onBrushShapeChange={setBrushShape}
           replaceMode={replaceMode}
           onReplaceModeChange={setReplaceMode}
+          symmetry={symmetry}
+          onSymmetryChange={setSymmetry}
           searchRef={searchRef}
           collapsed={dockCollapsed}
           onToggleCollapse={() => setDockCollapsed((c) => !c)}
@@ -253,10 +310,14 @@ export const App: React.FC = () => {
               brushSize={brushSize}
               brushShape={brushShape}
               replaceMode={replaceMode}
+              symmetry={symmetry}
               paused={paused}
               speed={speed}
               viewMode={viewMode}
               lighting={lighting}
+              sectorCoord={sectorCoord}
+              onSwitchSector={handleSwitchSector}
+              onHistoryChange={() => setHistoryVersion((v) => v + 1)}
               controlKaya={controlKaya}
               refOverlayUrl={refOverlayUrl}
               refOverlayOpacity={refOverlayOpacity}
@@ -311,6 +372,15 @@ export const App: React.FC = () => {
             onClose={() => setActiveTab('sandbox')}
           />
         )}
+
+        {activeTab === 'instruments' && (
+          <InstrumentsPanel
+            sim={sim}
+            sectorCoord={sectorCoord}
+            onSelectElement={setSelectedId}
+            onClose={() => setActiveTab('sandbox')}
+          />
+        )}
       </main>
 
       {worldSetupOpen && (
@@ -324,6 +394,22 @@ export const App: React.FC = () => {
           onUpdateNpcConfig={handleUpdateNpcConfig}
           onRemoveAllNpcs={handleRemoveAllNpcs}
           onClose={() => setWorldSetupOpen(false)}
+        />
+      )}
+
+      {worldIOOpen && (
+        <WorldIOModal
+          sim={sim}
+          lighting={lighting}
+          presetId={presetId}
+          npcConfig={npcConfig}
+          onRestoredWorld={(meta) => {
+            if (meta.lighting) setLighting(meta.lighting);
+            if (meta.presetId) setPresetId(meta.presetId);
+            if (meta.npcConfig) setNpcConfig(meta.npcConfig);
+          }}
+          onHistoryChanged={() => setHistoryVersion((v) => v + 1)}
+          onClose={() => setWorldIOOpen(false)}
         />
       )}
 

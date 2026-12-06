@@ -1,6 +1,8 @@
 import { ElementRegistry } from '../elements/registry';
 import { WORLD_HEIGHT, WORLD_WIDTH, WorldGrid } from './WorldGrid';
 
+import type { PressureField } from './PressureField';
+
 export interface Vec2 {
   x: number;
   y: number;
@@ -185,13 +187,24 @@ export function extractMarchingSquaresContour(
   return out;
 }
 
+export interface WheelJointConstraint {
+  chassisId: number;
+  wheelId: number;
+  anchorX: number;
+  anchorY: number;
+  motorTorque: number;
+  enabled: boolean;
+}
+
 export class RigidBodyBridge {
   public readonly bodies: PixelRigidBody[] = [];
+  public readonly wheelJoints: WheelJointConstraint[] = [];
   private nextId = 1;
 
   public clear(grid: WorldGrid): void {
     this.unstampAll(grid);
     this.bodies.length = 0;
+    this.wheelJoints.length = 0;
     this.nextId = 1;
   }
 
@@ -324,9 +337,59 @@ export class RigidBodyBridge {
     }
   }
 
+  public spawnMotorVehicle(grid: WorldGrid, cx: number, cy: number, motorTorque = 0.08): PixelRigidBody[] {
+    const reg = grid.registry;
+    const steelId = reg.getId('steel');
+    const copperId = reg.getId('copper');
+    const rubberId = reg.getId('rubber');
+    const batteryId = reg.getId('battery');
+    const cyanLedId = reg.getId('cyan_led');
+
+    // Chassis (24x8)
+    const cw = 24;
+    const ch = 8;
+    const cMat = new Uint16Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        if (y === 0 && (x < 3 || x > cw - 4)) continue;
+        let m = steelId;
+        if (y >= 2 && y <= 4 && x >= 9 && x <= 14) m = batteryId;
+        else if (y === 2 && x >= cw - 3) m = cyanLedId;
+        else if (y >= 5 && (x === 5 || x === cw - 6)) m = copperId;
+        cMat[y * cw + x] = m;
+      }
+    }
+    const chassis = this.addBody('Motorized Rover Chassis', cw, ch, cMat, cx, cy, reg);
+
+    // Wheel builder (9x9 rubber tire + steel rim + copper hub)
+    const makeWheel = (name: string, wx: number, wy: number): PixelRigidBody => {
+      const ws = 9;
+      const wMat = new Uint16Array(ws * ws);
+      for (let y = 0; y < ws; y++) {
+        for (let x = 0; x < ws; x++) {
+          const d = Math.hypot(x - 4, y - 4);
+          if (d <= 4.2) {
+            wMat[y * ws + x] = d >= 2.6 ? rubberId : d >= 1.2 ? steelId : copperId;
+          }
+        }
+      }
+      return this.addBody(name, ws, ws, wMat, wx, wy, reg);
+    };
+
+    const rearWheel = makeWheel('Rover Rear Wheel', cx - 8, cy + 6);
+    const frontWheel = makeWheel('Rover Front Wheel', cx + 8, cy + 6);
+
+    this.wheelJoints.push(
+      { chassisId: chassis.id, wheelId: rearWheel.id, anchorX: -8, anchorY: 5.5, motorTorque, enabled: true },
+      { chassisId: chassis.id, wheelId: frontWheel.id, anchorX: 8, anchorY: 5.5, motorTorque, enabled: true }
+    );
+    return [chassis, rearWheel, frontWheel];
+  }
+
   public step(
     grid: WorldGrid,
-    onPixelExplosion?: (x: number, y: number, power: number, heat: number) => void
+    onPixelExplosion?: (x: number, y: number, power: number, heat: number) => void,
+    pressureField?: PressureField
   ): void {
     if (this.bodies.length === 0) return;
 
@@ -342,17 +405,20 @@ export class RigidBodyBridge {
         continue;
       }
 
-      // 1. Sample buoyancy & water drag around body pixels
+      // 1. Sample buoyancy, water drag & ferro-magnetism around body pixels
       let submergedWater = 0;
       let waterDensitySum = 0;
+      let ferroCount = 0;
       const cosA = Math.cos(b.angle);
       const sinA = Math.sin(b.angle);
 
       const sampleStep = Math.max(1, Math.floor((b.width * b.height) / 140));
       let sampledSolid = 0;
       for (let i = 0; i < b.width * b.height; i += sampleStep) {
-        if (b.matId[i] === 0) continue;
+        const lm = b.matId[i];
+        if (lm === 0) continue;
         sampledSolid++;
+        if (registry.isFerromagnetic[lm]) ferroCount++;
         const lx = (i % b.width) - b.comX;
         const ly = ((i / b.width) | 0) - b.comY;
         const wx = Math.round(b.x + lx * cosA - ly * sinA);
@@ -369,14 +435,51 @@ export class RigidBodyBridge {
       const subFrac = sampledSolid > 0 ? submergedWater / sampledSolid : 0;
       const avgFluidDensity = submergedWater > 0 ? waterDensitySum / submergedWater : 0;
 
-      // Gravity + Archimedes buoyancy
+      // Gravity + Archimedes buoyancy (#27)
       let ay = 0.22;
       if (subFrac > 0) {
         const buoyRatio = (avgFluidDensity / Math.max(100, b.avgDensity)) * subFrac;
         ay -= 0.22 * buoyRatio * 1.35;
         b.vx *= 1 - 0.08 * subFrac;
         b.vy *= 1 - 0.1 * subFrac;
-        b.angularVel *= 1 - 0.1 * subFrac;
+        b.angularVel *= 1 - 0.14 * subFrac;
+      }
+
+      // Wind & Acoustic Shockwave force (#5, #22)
+      if (pressureField) {
+        const [pwx, pwy] = pressureField.sampleWindAt(b.x, b.y);
+        const sh = pressureField.sampleShockAt(b.x, b.y);
+        b.vx += pwx * 0.04;
+        b.vy += pwy * 0.04;
+        if (sh > 2.5) {
+          b.vx += (pwx >= 0 ? 1 : -1) * Math.min(1.6, sh * 0.08);
+          b.vy -= Math.min(1.2, sh * 0.05);
+        }
+      }
+
+      // Magnetic Attraction for Ferromagnetic Rigid Bodies (#33)
+      if (ferroCount > 0 && ((grid.tickCount + b.id) & 1) === 0) {
+        const minMx = Math.max(2, Math.round(b.x - 24));
+        const maxMx = Math.min(WORLD_WIDTH - 3, Math.round(b.x + 24));
+        const minMy = Math.max(2, Math.round(b.y - 24));
+        const maxMy = Math.min(WORLD_HEIGHT - 3, Math.round(b.y + 24));
+        for (let my = minMy; my <= maxMy; my += 3) {
+          for (let mx = minMx; mx <= maxMx; mx += 3) {
+            const mi = my * WORLD_WIDTH + mx;
+            const mm = grid.matId[mi];
+            const mc = registry.machineryCode[mm];
+            if (mc === 6 || (mc === 7 && grid.charge[mi] >= 90)) {
+              const dx = mx - b.x;
+              const dy = my - b.y;
+              const dist = Math.hypot(dx, dy);
+              if (dist > 2 && dist < 26) {
+                const f = (mc === 7 ? 0.34 : 0.22) / (dist * 0.16 + 1);
+                b.vx += (dx / dist) * f;
+                b.vy += (dy / dist) * f;
+              }
+            }
+          }
+        }
       }
 
       b.vy += ay;
@@ -420,11 +523,46 @@ export class RigidBodyBridge {
       }
     }
 
+    // 1b. Motorized Suspension Wheel Joint Constraints (#34)
+    const connectedPairs = new Set<number>();
+    for (const j of this.wheelJoints) {
+      const chassis = this.bodies.find((x) => x.id === j.chassisId);
+      const wheel = this.bodies.find((x) => x.id === j.wheelId);
+      if (!chassis || !wheel) continue;
+      connectedPairs.add((Math.min(chassis.id, wheel.id) << 10) | Math.max(chassis.id, wheel.id));
+
+      const cosA = Math.cos(chassis.angle);
+      const sinA = Math.sin(chassis.angle);
+      const targetX = chassis.x + j.anchorX * cosA - j.anchorY * sinA;
+      const targetY = chassis.y + j.anchorX * sinA + j.anchorY * cosA;
+      const ex = targetX - wheel.x;
+      const ey = targetY - wheel.y;
+
+      wheel.vx += ex * 0.38;
+      wheel.vy += ey * 0.38;
+      chassis.vx -= ex * 0.14;
+      chassis.vy -= ey * 0.14;
+
+      if (j.enabled) {
+        wheel.angularVel = Math.max(-0.22, Math.min(0.22, wheel.angularVel + j.motorTorque));
+        // Wheel ground drive traction pushes forward along chassis orientation
+        const belowY = Math.min(WORLD_HEIGHT - 1, Math.round(wheel.y + wheel.boundingRadius + 1));
+        const gx = Math.max(0, Math.min(WORLD_WIDTH - 1, Math.round(wheel.x)));
+        const supportMat = grid.matId[belowY * WORLD_WIDTH + gx];
+        if (belowY >= WORLD_HEIGHT - 3 || (supportMat !== 0 && registry.stateCode[supportMat] <= 1)) {
+          const drive = j.motorTorque * 3.2;
+          wheel.vx += cosA * drive;
+          chassis.vx += cosA * drive * 0.65;
+        }
+      }
+    }
+
     // 2. Simple rigid-body vs rigid-body separation & impulse
     for (let i = 0; i < this.bodies.length; i++) {
       const a = this.bodies[i];
       for (let j = i + 1; j < this.bodies.length; j++) {
         const b = this.bodies[j];
+        if (connectedPairs.has((Math.min(a.id, b.id) << 10) | Math.max(a.id, b.id))) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const minDist = (a.boundingRadius + b.boundingRadius) * 0.72;

@@ -6,6 +6,9 @@ import { solveTwoBoneIK } from '../src/engine/tools/RigMotionEngine';
 import { WORLD_HEIGHT, WORLD_WIDTH } from '../src/engine/sim/WorldGrid';
 import { DEFAULT_NPC_CONFIG, PRESET_LIST, loadPreset } from '../src/engine/sim/Presets';
 import { ELEMENT_ICON_KEY, ICON_SVGS } from '../src/data/elementIcons';
+import { DEFAULT_LIGHTING } from '../src/engine/render/WebGL2Renderer';
+import { deserializeWorld, serializeWorld, stampBlueprint } from '../src/engine/sim/WorldSerializer';
+import { sharedWasmAccelerator } from '../src/engine/wasm/WasmAccelerator';
 
 describe('Terra Crucible Simulation & Physics Suite', () => {
   it('registers >= 125 realistic elements with intact phase/reaction targets', () => {
@@ -365,12 +368,222 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
     expect(sim.grid.activeParticles).toBeGreaterThan(1000);
   });
 
-  it('maps every element in ElementRegistry to a valid bundled SVG icon path', () => {
+  it('maps all 210 elements in ElementRegistry to valid bundled SVG icon paths', () => {
     const reg = new ElementRegistry();
+    expect(reg.elements.length).toBeGreaterThanOrEqual(210);
     for (const el of reg.elements) {
       const iconKey = ELEMENT_ICON_KEY[el.key];
       expect(iconKey, `Missing iconKey for ${el.key}`).toBeTruthy();
       expect(ICON_SVGS[iconKey], `Missing SVG body for ${iconKey}`).toContain('<path');
     }
+  });
+
+  it('activates embedded Rust WASM kernel and executes pressure Jacobi relaxation', () => {
+    expect(sharedWasmAccelerator.backend).toBe('rust-wasm');
+    const sim = new SimulationEngine(new ElementRegistry());
+    expect(sim.backendName).toBe('rust-wasm');
+    sim.pressure.addImpulse(200, 200, 12, 24);
+    sim.pressure.addShockwave(200, 200, 12, 18);
+    sim.step();
+    expect(sim.pressure.sampleShockAt(200, 200)).toBeGreaterThan(0);
+  });
+
+  it('shifts boiling point under Clausius-Clapeyron pressure and wicks moisture with pH litmus response', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    expect(sim.systems.effectiveBoilPoint(100, 10)).toBeGreaterThan(
+      sim.systems.effectiveBoilPoint(100, 0)
+    );
+
+    // Porous sponge rock above water in sealed stone cup absorbs moisture upward (#2)
+    for (let y = 99; y <= 102; y++) {
+      sim.grid.setCellByKey(99, y, 'stone');
+      sim.grid.setCellByKey(101, y, 'stone');
+    }
+    sim.grid.setCellByKey(100, 102, 'stone');
+    sim.grid.setCellByKey(100, 101, 'water');
+    sim.grid.setCellByKey(100, 100, 'sponge_rock');
+
+    // Acid & Base pH response via litmus (#11)
+    sim.grid.setCellByKey(140, 100, 'litmus');
+    sim.grid.setCellByKey(141, 100, 'hcl');
+    sim.grid.setCellByKey(160, 100, 'litmus');
+    sim.grid.setCellByKey(161, 100, 'lye');
+    for (let x = 139; x <= 142; x++) sim.grid.setCellByKey(x, 101, 'glass');
+    for (let x = 159; x <= 162; x++) sim.grid.setCellByKey(x, 101, 'glass');
+    for (const wx of [139, 142, 159, 162]) {
+      sim.grid.setCellByKey(wx, 100, 'glass');
+      sim.grid.setCellByKey(wx, 99, 'glass');
+    }
+
+    for (let i = 0; i < 6; i++) sim.step();
+
+    expect(sim.grid.energy[100 * WORLD_WIDTH + 100]).toBeGreaterThan(0);
+    expect(sim.grid.ph[100 * WORLD_WIDTH + 140]).toBeLessThan(60);
+    expect(sim.grid.ph[100 * WORLD_WIDTH + 160]).toBeGreaterThan(80);
+  });
+
+  it('performs metallurgy smelting, copper sulfate electroplating, and uranium fission with boron moderation', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+
+    // Insulated firebrick furnace for high-carbon steel forging + copper sulfate electroplating
+    for (let x = 79; x <= 86; x++) {
+      sim.grid.setCellByKey(x, 119, 'firebrick', 1300);
+      sim.grid.setCellByKey(x, 122, 'firebrick', 1300);
+    }
+    sim.grid.setCellByKey(79, 120, 'firebrick', 1300);
+    sim.grid.setCellByKey(79, 121, 'firebrick', 1300);
+    sim.grid.setCellByKey(86, 120, 'firebrick', 1300);
+    sim.grid.setCellByKey(86, 121, 'firebrick', 1300);
+
+    for (let i = 0; i < 6; i++) {
+      sim.grid.setCellByKey(80 + i, 120, 'iron', 1300);
+      sim.grid.setCellByKey(80 + i, 121, 'charcoal', 1300);
+      sim.grid.setCellByKey(110 + i, 120, 'copper_sulfate');
+      sim.grid.setCellByKey(110 + i, 121, 'iron');
+    }
+
+    // Uranium target hit by fast neutron (#19)
+    for (let y = 148; y <= 152; y++) {
+      for (let x = 220; x <= 224; x++) {
+        sim.grid.setCellByKey(x, y, 'uranium');
+      }
+    }
+    sim.grid.setCellByKey(216, 150, 'neutron');
+    sim.grid.vx[150 * WORLD_WIDTH + 216] = 3.2;
+
+    // Control rod neutron absorption
+    sim.grid.setCellByKey(260, 150, 'control_rod');
+    sim.grid.setCellByKey(257, 150, 'neutron');
+    sim.grid.vx[150 * WORLD_WIDTH + 257] = 3.0;
+
+    for (let i = 0; i < 30; i++) sim.step();
+
+    expect(sim.systems.fissionEvents).toBeGreaterThan(0);
+    expect(sim.grid.matId[150 * WORLD_WIDTH + 260]).toBe(sim.registry.getId('control_rod'));
+
+    const steelId = sim.registry.getId('high_carbon_steel');
+    const copperId = sim.registry.getId('copper');
+    let madeSteel = false;
+    let platedCopper = false;
+    for (let y = 118; y <= 123; y++) {
+      for (let x = 78; x <= 88; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === steelId) madeSteel = true;
+      }
+      for (let x = 108; x <= 118; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === copperId) platedCopper = true;
+      }
+    }
+    expect(madeSteel).toBe(true);
+    expect(platedCopper).toBe(true);
+  });
+
+  it('evaluates digital logic gates, extends hydraulic pistons, and traces optical laser heating', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+
+    // Unpowered NOT gate outputs HIGH to output wire (#32)
+    sim.grid.setCellByKey(100, 100, 'gate_not');
+    sim.grid.setCellByKey(101, 100, 'copper_wire');
+
+    // Powered Hydraulic Piston extends piston_arm (#29)
+    sim.grid.setCellByKey(120, 100, 'battery');
+    sim.grid.setCellByKey(121, 100, 'hydraulic_piston');
+
+    // Coherent Laser Emitter shoots right into oak_wood block (#8)
+    sim.grid.setCellByKey(150, 120, 'laser_emitter');
+    sim.grid.charge[120 * WORLD_WIDTH + 150] = 255;
+    for (let y = 118; y <= 122; y++) {
+      sim.grid.setCellByKey(170, y, 'oak_wood');
+    }
+
+    let wirePulsed = false;
+    for (let i = 0; i < 6; i++) {
+      sim.step();
+      if (sim.grid.charge[100 * WORLD_WIDTH + 101] >= 120) wirePulsed = true;
+    }
+
+    expect(sim.grid.charge[100 * WORLD_WIDTH + 100]).toBe(255);
+    expect(wirePulsed).toBe(true);
+    expect(sim.grid.matId[99 * WORLD_WIDTH + 121]).toBe(sim.registry.getId('piston_arm'));
+    expect(sim.optics.beams.length).toBeGreaterThan(0);
+    expect(sim.grid.temp[120 * WORLD_WIDTH + 170]).toBeGreaterThan(50);
+  });
+
+  it('drives motorized rover vehicle forward across stone road (#34)', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    for (let y = 260; y <= 265; y++) {
+      for (let x = 140; x <= 320; x++) {
+        sim.grid.setCellByKey(x, y, 'stone');
+      }
+    }
+    const [chassis, rw, fw] = sim.rigidBodies.spawnMotorVehicle(sim.grid, 180, 248, 0.08);
+    const startX = chassis.x;
+    for (let i = 0; i < 45; i++) sim.step();
+    if (chassis.x <= startX + 4) {
+      throw new Error(`Rover trace chassis=(${chassis.x.toFixed(2)},${chassis.y.toFixed(2)},a=${chassis.angle.toFixed(3)}) rw=(${rw.x.toFixed(2)},${rw.y.toFixed(2)}) fw=(${fw.x.toFixed(2)},${fw.y.toFixed(2)})`);
+    }
+    expect(chassis.x).toBeGreaterThan(startX + 4);
+  });
+
+  it('supports Undo/Redo, .tcworld.json save/load, Blueprints, Multi-Sector streaming, ModPacks, Symmetry & Freeze', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const stoneId = sim.registry.getId('stone');
+
+    // 1. Freeze stasis keeps 180C water from boiling & Symmetry mirrors across X axis (#45, #46)
+    sim.grid.paintBrush(100, 100, 1, stoneId, 'circle', true, 'x');
+    expect(sim.grid.matId[100 * WORLD_WIDTH + (WORLD_WIDTH - 1 - 100)]).toBe(stoneId);
+
+    sim.grid.setCellByKey(200, 200, 'water', 180);
+    sim.grid.paintFreezeZone(200, 200, 2, true);
+    sim.step();
+    expect(sim.grid.matId[200 * WORLD_WIDTH + 200]).toBe(sim.registry.getId('water'));
+
+    // 2. Undo / Redo snapshot round-trip (#44)
+    sim.history.pushSnapshot(sim.grid, sim.ambientTemp);
+    sim.grid.setCellByKey(300, 200, 'iron');
+    expect(sim.history.undo(sim.grid, sim.ambientTemp)).toBe(true);
+    expect(sim.grid.matId[200 * WORLD_WIDTH + 300]).toBe(0);
+    expect(sim.history.redo(sim.grid, sim.ambientTemp)).toBe(true);
+    expect(sim.grid.matId[200 * WORLD_WIDTH + 300]).toBe(sim.registry.getId('iron'));
+
+    // 3. Blueprint Stamp & .tcworld.json Serializer (#43)
+    stampBlueprint(sim, 'logic_adder', 448, 240);
+    const json = serializeWorld(sim, DEFAULT_LIGHTING, 'empty_sandbox', DEFAULT_NPC_CONFIG);
+    sim.clearAll();
+    deserializeWorld(sim, json);
+    expect(sim.grid.matId[240 * WORLD_WIDTH + 448]).toBeGreaterThanOrEqual(0);
+    expect(sim.grid.matId.some((v) => v === sim.registry.getId('gate_xor'))).toBe(true);
+
+    // 4. Multi-Sector Streaming (#41)
+    sim.grid.setCellByKey(12, 12, 'titanium');
+    sim.streaming.switchSector(sim, 1, 0);
+    sim.step();
+    expect(sim.grid.activeParticles).toBeGreaterThan(500);
+    sim.streaming.switchSector(sim, 0, 0);
+    expect(sim.grid.matId[12 * WORLD_WIDTH + 12]).toBe(sim.registry.getId('titanium'));
+
+    // 5. Custom Element ModPack Export / Import (#49)
+    const regA = new ElementRegistry();
+    regA.registerElement({
+      key: 'aerogel_test',
+      name: 'Silica Aerogel',
+      formula: 'SiO₂-Aero',
+      category: 'geology',
+      state: 'solid',
+      colors: ['#9ec8db'],
+      density: 180,
+      viscosity: 1,
+      dispersion: 0,
+      repose: 1,
+      thermal: { conductivity: 0.01, specificHeat: 0.8, flammability: 0, burnTemp: 0, burnRate: 0 },
+      electrical: { conductivity: 0, resistance: 1 },
+      mechanical: { hardness: 2, blastResistance: 1, porosity: 0.9, corrodible: 0.1 },
+      optical: { opacity: 0.4, emission: [0, 0, 0], metallic: 0, roughness: 0.3, blackbody: false },
+      tags: ['solid'],
+      description: 'Ultra-low-density porous thermal insulator.',
+    });
+    const pack = regA.exportModPack('aerogel-pack');
+    const regB = new ElementRegistry();
+    expect(regB.importModPack(pack).addedElements).toBeGreaterThanOrEqual(1);
+    expect(regB.getId('aerogel_test')).toBeGreaterThan(0);
   });
 });

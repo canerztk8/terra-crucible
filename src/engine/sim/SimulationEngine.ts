@@ -2,6 +2,12 @@ import { ElementRegistry, defaultRegistry } from '../elements/registry';
 import { PressureField } from './PressureField';
 import { RigidBodyBridge } from './RigidBodyBridge';
 import { RigMotionEngine } from '../tools/RigMotionEngine';
+import { OpticsEngine } from './OpticsEngine';
+import { PhysicsSystems } from './PhysicsSystems';
+import { HistoryManager } from './HistoryManager';
+import { WorldStreaming } from './WorldStreaming';
+import { SoundEngine } from '../audio/SoundEngine';
+import { sharedWasmAccelerator } from '../wasm/WasmAccelerator';
 import { CHUNKS_X, CHUNKS_Y, CHUNK_SIZE, WORLD_HEIGHT, WORLD_WIDTH, WorldGrid } from './WorldGrid';
 
 export class SimulationEngine {
@@ -10,6 +16,11 @@ export class SimulationEngine {
   public readonly pressure: PressureField;
   public readonly rigidBodies: RigidBodyBridge;
   public readonly rigs: RigMotionEngine;
+  public readonly optics: OpticsEngine;
+  public readonly systems: PhysicsSystems;
+  public readonly history: HistoryManager;
+  public readonly streaming: WorldStreaming;
+  public readonly sound: SoundEngine;
 
   public paused = false;
   public speedMultiplier = 1;
@@ -39,6 +50,11 @@ export class SimulationEngine {
     this.pressure = new PressureField();
     this.rigidBodies = new RigidBodyBridge();
     this.rigs = new RigMotionEngine();
+    this.optics = new OpticsEngine();
+    this.systems = new PhysicsSystems(registry);
+    this.history = new HistoryManager();
+    this.streaming = new WorldStreaming();
+    this.sound = new SoundEngine();
 
     this.fireId = registry.getId('fire');
     this.smokeId = registry.getId('smoke');
@@ -58,10 +74,15 @@ export class SimulationEngine {
     this.blastingCapId = registry.getId('blasting_cap');
   }
 
+  public get backendName(): 'rust-wasm' | 'ts-fallback' {
+    return sharedWasmAccelerator.backend;
+  }
+
   public clearAll(): void {
     this.rigidBodies.clear(this.grid);
     this.rigs.clear(this.grid);
     this.pressure.clear();
+    this.systems.resetStats();
     this.grid.clear();
   }
 
@@ -71,6 +92,8 @@ export class SimulationEngine {
     const reg = this.registry;
 
     this.pressure.addImpulse(cx, cy, radius * 2.2, power * 18, 0, 0);
+    this.pressure.addShockwave(cx, cy, radius * 2.5, power * 11);
+    this.sound.playExplosion(power);
 
     for (let dy = -radius; dy <= radius; dy++) {
       const y = Math.round(cy + dy);
@@ -132,12 +155,13 @@ export class SimulationEngine {
     const tick = g.tickCount;
     const parity = tick & 1;
 
-    // 1. Pressure & Velocity Eulerian solver
+    // 1. Pressure & Velocity Eulerian solver + Wave 2 physics beginStep
     this.pressure.step(g);
+    this.systems.beginStep(g, this.pressure);
 
     // 2. Destructible Rigid Bodies & Articulated Pixel Rigs
     const pendingExplosions: Array<[number, number, number, number]> = [];
-    this.rigidBodies.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]));
+    this.rigidBodies.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]), this.pressure);
     this.rigs.step(g, (x, y, p, h) => pendingExplosions.push([x, y, p, h]), this.pressure);
 
     // 3. Swap double-buffered chunk dirty rectangles
@@ -150,6 +174,7 @@ export class SimulationEngine {
     const charge = g.charge;
     const clock = g.clock;
     const rigidMask = g.rigidMask;
+    const frozenMask = g.frozenMask;
 
     let particleCount = 0;
 
@@ -179,6 +204,7 @@ export class SimulationEngine {
             if (m === 0) continue;
 
             particleCount++;
+            if (frozenMask[idx] !== 0) continue;
             if (rigidMask[idx] !== 0) continue;
             if (clock[idx] === parity) continue;
             clock[idx] = parity;
@@ -395,7 +421,12 @@ export class SimulationEngine {
               g.markDirty(x, y);
             }
 
-            // D. Explosions, Auto-Ignition, Phase Changes
+            // C2. Specialized Subsystems (#2-#35)
+            if (this.systems.stepCell(g, this.pressure, this.sound, x, y, idx, m, pendingExplosions)) {
+              continue;
+            }
+
+            // D. Explosions, Auto-Ignition, Pressure-Dependent Phase Changes (#1)
             const expPower = reg.explosivePower[m];
             if (expPower > 0 && curT >= reg.explosiveTemp[m]) {
               pendingExplosions.push([x, y, expPower, Math.max(1800, reg.burnTemp[m] || 2200)]);
@@ -415,7 +446,8 @@ export class SimulationEngine {
               g.markDirty(x, y);
             }
 
-            if (curT >= reg.meltPoint[m] && reg.meltInto[m] !== -1) {
+            const localPressure = this.pressure.samplePressureAt(x, y);
+            if (curT >= this.systems.effectiveMeltPoint(reg.meltPoint[m], localPressure, m) && reg.meltInto[m] !== -1) {
               g.setCell(x, y, reg.meltInto[m], curT);
               continue;
             }
@@ -423,7 +455,7 @@ export class SimulationEngine {
               g.setCell(x, y, reg.freezeInto[m], curT);
               continue;
             }
-            if (curT >= reg.boilPoint[m] && reg.boilInto[m] !== -1) {
+            if (curT >= this.systems.effectiveBoilPoint(reg.boilPoint[m], localPressure) && reg.boilInto[m] !== -1) {
               const target = reg.boilInto[m];
               g.setCell(x, y, target, curT);
               if (target === reg.getId('sand') || target === reg.getId('dirt') || target === reg.getId('oak_wood') || target === reg.getId('cloth')) {
@@ -448,7 +480,7 @@ export class SimulationEngine {
             for (const [nx, ny] of nOffsets) {
               if (nx < 0 || nx >= WORLD_WIDTH || ny < 0 || ny >= WORLD_HEIGHT) continue;
               const ni = ny * WORLD_WIDTH + nx;
-              if (rigidMask[ni] !== 0) continue;
+              if (rigidMask[ni] !== 0 || frozenMask[ni] !== 0) continue;
               const nm = matId[ni];
 
               // Thermal boost from burning/molten neighbor to ignitable fuel
@@ -462,6 +494,8 @@ export class SimulationEngine {
               if (curT < rule.tempMin || curT > rule.tempMax) continue;
               if (rule.requiresCharge && charge[idx] < 128 && charge[ni] < 128) continue;
               if (g.fastRand() > rule.chance) continue;
+
+              if (rule.label) this.systems.recordReaction(rule.label, tick);
 
               if (rule.explodePower > 0) {
                 pendingExplosions.push([x, y, rule.explodePower, Math.max(1800, curT + rule.heatDelta)]);
@@ -482,6 +516,7 @@ export class SimulationEngine {
               if (rule.pressureDelta !== 0) {
                 this.pressure.addImpulse(x, y, 8, rule.pressureDelta);
               }
+              if (rule.heatDelta > 180) this.sound.playFizz();
               reacted = true;
               break;
             }
@@ -633,6 +668,10 @@ export class SimulationEngine {
     for (const [ex, ey, ep, eh] of pendingExplosions) {
       this.detonate(ex, ey, ep, eh);
     }
+
+    // 6. Optical Laser / Solar Lens Ray-Tracing & End-of-Step Telemetry/Foley
+    this.optics.step(g, reg, this.sunlightFactor);
+    this.systems.endStep(g, this.pressure, this.sound);
 
     g.activeParticles = particleCount;
   }

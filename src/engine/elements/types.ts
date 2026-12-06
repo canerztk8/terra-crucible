@@ -43,6 +43,8 @@ export interface MechanicalProps {
   blastResistance: number; // 0..10
   porosity: number;        // 0..1
   corrodible: number;      // 0..1
+  grainSize?: number;      // 1..5 for granular Brazil-nut segregation
+  ferromagnetic?: boolean; // pulled by permanent magnets & electromagnets
   explosivePower?: number;
   explosiveTemp?: number;
   lifeDecay?: number;      // >0: life ticks down and converts when 0
@@ -55,7 +57,28 @@ export interface OpticalProps {
   metallic: number; // 0..1
   roughness: number; // 0..1
   blackbody: boolean; // glows physically above ~525°C
+  uvFluorescence?: [number, number, number]; // glowing tint under UV scan
 }
+
+export type MachineryRole =
+  | 'conveyor_r'
+  | 'conveyor_l'
+  | 'piston'
+  | 'piston_arm'
+  | 'pump'
+  | 'magnet'
+  | 'electromagnet'
+  | 'sprinkler'
+  | 'laser'
+  | 'lens'
+  | 'capacitor'
+  | 'blast_gauge'
+  | 'oscilloscope'
+  | 'gate_and'
+  | 'gate_or'
+  | 'gate_not'
+  | 'gate_xor'
+  | 'gate_latch';
 
 export interface ElementDef {
   id: number;
@@ -69,6 +92,8 @@ export interface ElementDef {
   viscosity: number;   // 0..1 (higher = slower flow)
   dispersion: number;  // 1..10 horizontal spread steps for liquids/gases
   repose: number;      // 0..1 (higher = steeper pile, lower = flows flat)
+  defaultPh?: number;  // 0..140 scaled pH * 10 (70 = neutral 7.0)
+  machineryRole?: MachineryRole;
   thermal: ThermalProps;
   electrical: ElectricalProps;
   mechanical: MechanicalProps;
@@ -78,6 +103,14 @@ export interface ElementDef {
 }
 
 export type ElementSpec = Omit<ElementDef, 'id'>;
+
+export interface ModPackSpec {
+  name: string;
+  author?: string;
+  version?: string;
+  elements: ElementSpec[];
+  reactions: ReactionRule[];
+}
 
 export interface ReactionRule {
   id?: string;

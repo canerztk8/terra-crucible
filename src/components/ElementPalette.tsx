@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { ElementRegistry } from '../engine/elements/registry';
 import { CATEGORY_META, ElementCategory, ElementDef } from '../engine/elements/types';
+import { StencilShape, SymmetryMode } from '../engine/sim/WorldGrid';
 import {
   ElementIcon,
   getCategoryIconKey,
@@ -19,8 +20,9 @@ export type BrushTool =
   | 'cool'
   | 'wind'
   | 'blast'
+  | 'freeze'
   | 'pan';
-export type BrushShape = 'circle' | 'square';
+export type BrushShape = StencilShape;
 
 interface ElementPaletteProps {
   registry: ElementRegistry;
@@ -35,6 +37,8 @@ interface ElementPaletteProps {
   onBrushShapeChange: (shape: BrushShape) => void;
   replaceMode: boolean;
   onReplaceModeChange: (val: boolean) => void;
+  symmetry: SymmetryMode;
+  onSymmetryChange: (sym: SymmetryMode) => void;
   searchRef: React.RefObject<HTMLInputElement>;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -51,6 +55,8 @@ const CATEGORIES: Array<ElementCategory | 'all'> = [
   'electronics',
 ];
 
+const SYMMETRY_CYCLE: SymmetryMode[] = ['none', 'x', 'y', 'xy'];
+
 export const ElementPalette: React.FC<ElementPaletteProps> = ({
   registry,
   registryVersion,
@@ -64,6 +70,8 @@ export const ElementPalette: React.FC<ElementPaletteProps> = ({
   onBrushShapeChange,
   replaceMode,
   onReplaceModeChange,
+  symmetry,
+  onSymmetryChange,
   searchRef,
   collapsed = false,
   onToggleCollapse,
@@ -98,6 +106,7 @@ export const ElementPalette: React.FC<ElementPaletteProps> = ({
     { id: 'cool', label: 'Cryo Cool Brush' },
     { id: 'wind', label: 'Pressure / Wind Impulse' },
     { id: 'blast', label: 'Detonate Charge' },
+    { id: 'freeze', label: 'Freeze Time Stasis Zone' },
     { id: 'pan', label: 'Pan Camera (or Middle/Alt Drag)' },
   ];
 
@@ -260,22 +269,43 @@ export const ElementPalette: React.FC<ElementPaletteProps> = ({
         </div>
 
         <div className="tc-row-between">
-          <div className="tc-controls-row" style={{ gap: 3 }}>
-            <button
-              className={`tc-tool-mini ${brushShape === 'circle' ? 'active' : ''}`}
-              onClick={() => onBrushShapeChange('circle')}
-              title="Circle Brush"
-            >
-              ●
-            </button>
-            <button
-              className={`tc-tool-mini ${brushShape === 'square' ? 'active' : ''}`}
-              onClick={() => onBrushShapeChange('square')}
-              title="Square Brush"
-            >
-              ■
-            </button>
+          <div className="tc-controls-row" style={{ gap: 2 }}>
+            {(
+              [
+                ['circle', '●', 'Circle'],
+                ['square', '■', 'Square'],
+                ['ring', '◯', 'Hollow Ring'],
+                ['triangle', '▲', 'Pyramid / Triangle'],
+                ['box', '▢', 'Hollow Frame'],
+              ] as Array<[BrushShape, string, string]>
+            ).map(([sh, glyph, label]) => (
+              <button
+                key={sh}
+                id={`shape-${sh}`}
+                className={`tc-tool-mini ${brushShape === sh ? 'active' : ''}`}
+                style={{ padding: '2px 5px', fontSize: 10 }}
+                onClick={() => onBrushShapeChange(sh)}
+                title={label}
+              >
+                {glyph}
+              </button>
+            ))}
           </div>
+          <button
+            id="btn-symmetry"
+            className={`tc-tool-mini ${symmetry !== 'none' ? 'active' : ''}`}
+            onClick={() => {
+              const idx = SYMMETRY_CYCLE.indexOf(symmetry);
+              onSymmetryChange(SYMMETRY_CYCLE[(idx + 1) % SYMMETRY_CYCLE.length]);
+            }}
+            title="Mirror Symmetry Mode (OFF / X / Y / XY)"
+          >
+            Sym:{symmetry.toUpperCase()}
+          </button>
+        </div>
+
+        <div className="tc-row-between">
+          <span className="tc-mono-label">OVERWRITE</span>
           <button
             id="btn-replace-mode"
             className={`tc-tool-mini ${replaceMode ? 'active' : ''}`}

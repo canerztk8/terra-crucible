@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SimulationEngine } from '../engine/sim/SimulationEngine';
-import { WORLD_HEIGHT, WORLD_WIDTH } from '../engine/sim/WorldGrid';
+import { SymmetryMode, WORLD_HEIGHT, WORLD_WIDTH } from '../engine/sim/WorldGrid';
 import { LightingSettings, ViewMode, WebGL2Renderer } from '../engine/render/WebGL2Renderer';
 import { BrushShape, BrushTool } from './ElementPalette';
 import { TelemetryData } from './TelemetryHUD';
 import { resolveRefSrc } from '../data/embeddedRefs';
+import { MinimapRadar } from './MinimapRadar';
 
 interface SandboxViewportProps {
   sim: SimulationEngine;
@@ -13,10 +14,14 @@ interface SandboxViewportProps {
   brushSize: number;
   brushShape: BrushShape;
   replaceMode: boolean;
+  symmetry: SymmetryMode;
   paused: boolean;
   speed: number;
   viewMode: ViewMode;
   lighting: LightingSettings;
+  sectorCoord: [number, number];
+  onSwitchSector: (sx: number, sy: number) => void;
+  onHistoryChange?: () => void;
   controlKaya?: boolean;
   refOverlayUrl: string | null;
   refOverlayOpacity: number;
@@ -32,10 +37,14 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   brushSize,
   brushShape,
   replaceMode,
+  symmetry,
   paused,
   speed,
   viewMode,
   lighting,
+  sectorCoord,
+  onSwitchSector,
+  onHistoryChange,
   controlKaya = false,
   refOverlayUrl,
   refOverlayOpacity,
@@ -44,7 +53,11 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   onRendererError,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGL2Renderer | null>(null);
+  const stepAccumRef = useRef(0);
+  const touchPtsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; zoom: number; midX: number; midY: number } | null>(null);
 
   const stateRef = useRef({
     selectedId,
@@ -52,10 +65,12 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     brushSize,
     brushShape,
     replaceMode,
+    symmetry,
     paused,
     speed,
     viewMode,
     lighting,
+    onHistoryChange,
   });
   stateRef.current = {
     selectedId,
@@ -63,10 +78,12 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     brushSize,
     brushShape,
     replaceMode,
+    symmetry,
     paused,
     speed,
     viewMode,
     lighting,
+    onHistoryChange,
   };
 
   const pointerRef = useRef({
@@ -191,13 +208,16 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
       const s = stateRef.current;
 
       if (!s.paused) {
-        const steps = Math.max(1, s.speed);
-        for (let i = 0; i < steps; i++) {
+        stepAccumRef.current += Math.max(0.05, s.speed);
+        let maxSub = 4;
+        while (stepAccumRef.current >= 1 && maxSub-- > 0) {
           sim.step();
+          stepAccumRef.current -= 1;
         }
+        if (stepAccumRef.current > 4) stepAccumRef.current = 0;
       }
 
-      // Apply continuous held-pointer brushes (heat, cool, wind)
+      // Apply continuous held-pointer brushes (erase, heat, cool, wind, freeze)
       const ptr = pointerRef.current;
       if (controlKayaRef.current && ptr.x >= 0 && ptr.y >= 0) {
         const k = sim.rigs.entities.find((ent) => ent.archetype === 'kaya' && !ent.autonomous);
@@ -206,8 +226,10 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
         }
       }
       if (ptr.down && !panDragRef.current.active && ptr.x >= 0 && ptr.y >= 0) {
-        if (ptr.button === 2 || s.tool === 'erase') {
-          sim.grid.paintLine(ptr.lastX, ptr.lastY, ptr.x, ptr.y, s.brushSize, 0, s.brushShape, true);
+        if (ptr.button === 2 && s.tool !== 'freeze') {
+          sim.grid.paintLine(ptr.lastX, ptr.lastY, ptr.x, ptr.y, s.brushSize, 0, s.brushShape, true, s.symmetry);
+        } else if (s.tool === 'erase') {
+          sim.grid.paintLine(ptr.lastX, ptr.lastY, ptr.x, ptr.y, s.brushSize, 0, s.brushShape, true, s.symmetry);
         } else if (s.tool === 'heat') {
           sim.grid.applyThermalBrush(ptr.x, ptr.y, s.brushSize + 2, 165);
         } else if (s.tool === 'cool') {
@@ -216,10 +238,53 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
           const dvx = (ptr.x - ptr.lastX) * 1.4;
           const dvy = (ptr.y - ptr.lastY) * 1.4;
           sim.pressure.addImpulse(ptr.x, ptr.y, s.brushSize + 6, 3.0, dvx, dvy);
+        } else if (s.tool === 'freeze') {
+          sim.grid.paintFreezeZone(ptr.x, ptr.y, s.brushSize, ptr.button !== 2, s.symmetry);
         }
       }
 
       renderer.render(sim, s.viewMode, s.lighting, canvas.width, canvas.height);
+
+      // Crisp 60fps overlay canvas for Optical Laser/Solar Rays (#8) and Symmetry Axes (#45)
+      const ov = overlayCanvasRef.current;
+      if (ov) {
+        const octx = ov.getContext('2d');
+        if (octx) {
+          octx.clearRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+          if (s.symmetry === 'x' || s.symmetry === 'xy') {
+            octx.save();
+            octx.strokeStyle = 'rgba(217, 155, 56, 0.42)';
+            octx.setLineDash([4, 4]);
+            octx.lineWidth = 1;
+            octx.beginPath();
+            octx.moveTo(WORLD_WIDTH * 0.5, 0);
+            octx.lineTo(WORLD_WIDTH * 0.5, WORLD_HEIGHT);
+            octx.stroke();
+            octx.restore();
+          }
+          if (s.symmetry === 'y' || s.symmetry === 'xy') {
+            octx.save();
+            octx.strokeStyle = 'rgba(217, 155, 56, 0.42)';
+            octx.setLineDash([4, 4]);
+            octx.lineWidth = 1;
+            octx.beginPath();
+            octx.moveTo(0, WORLD_HEIGHT * 0.5);
+            octx.lineTo(WORLD_WIDTH, WORLD_HEIGHT * 0.5);
+            octx.stroke();
+            octx.restore();
+          }
+          for (const beam of sim.optics.beams) {
+            octx.save();
+            octx.strokeStyle = beam.color;
+            octx.lineWidth = Math.max(1.2, beam.intensity * 1.6);
+            octx.beginPath();
+            octx.moveTo(beam.x0, beam.y0);
+            octx.lineTo(beam.x1, beam.y1);
+            octx.stroke();
+            octx.restore();
+          }
+        }
+      }
 
       frames++;
       const now = performance.now();
@@ -303,7 +368,24 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    sim.sound.unlock();
     const s = stateRef.current;
+
+    if (e.pointerType === 'touch') {
+      touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPtsRef.current.size === 2) {
+        const pts = [...touchPtsRef.current.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchRef.current = {
+          dist: Math.max(1, dist),
+          zoom: zoomRef.current,
+          midX: (pts[0].x + pts[1].x) * 0.5,
+          midY: (pts[0].y + pts[1].y) * 0.5,
+        };
+        pointerRef.current.down = false;
+        return;
+      }
+    }
 
     if (e.button === 1 || (e.button === 0 && (e.altKey || s.tool === 'pan'))) {
       e.preventDefault();
@@ -326,18 +408,35 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
     ptr.lastX = x;
     ptr.lastY = y;
 
-    if (e.button === 2 || s.tool === 'erase') {
-      sim.grid.paintBrush(x, y, s.brushSize, 0, s.brushShape, true);
+    if (
+      e.button === 2 ||
+      s.tool === 'paint' ||
+      s.tool === 'erase' ||
+      s.tool === 'line' ||
+      s.tool === 'fill' ||
+      s.tool === 'blast' ||
+      s.tool === 'freeze'
+    ) {
+      sim.history.pushSnapshot(sim.grid, sim.ambientTemp);
+      s.onHistoryChange?.();
+    }
+
+    if (s.tool === 'freeze') {
+      sim.grid.paintFreezeZone(x, y, s.brushSize, e.button !== 2, s.symmetry);
+    } else if (e.button === 2 || s.tool === 'erase') {
+      sim.grid.paintBrush(x, y, s.brushSize, 0, s.brushShape, true, s.symmetry);
     } else if (s.tool === 'paint') {
-      sim.grid.paintBrush(x, y, s.brushSize, s.selectedId, s.brushShape, s.replaceMode);
+      sim.grid.paintBrush(x, y, s.brushSize, s.selectedId, s.brushShape, s.replaceMode, s.symmetry);
     } else if (s.tool === 'line') {
       ptr.lineStartX = x;
       ptr.lineStartY = y;
       setLinePreview({ x0: x, y0: y, x1: x, y1: y });
     } else if (s.tool === 'fill') {
-      sim.grid.floodFill(x, y, s.selectedId);
+      const fillPts = sim.grid.getSymmetricPoints(x, y, s.symmetry);
+      for (const [fx, fy] of fillPts) sim.grid.floodFill(fx, fy, s.selectedId);
     } else if (s.tool === 'blast') {
-      sim.detonate(x, y, Math.max(4, s.brushSize * 0.9), 2200);
+      const blastPts = sim.grid.getSymmetricPoints(x, y, s.symmetry);
+      for (const [bx, by] of blastPts) sim.detonate(bx, by, Math.max(4, s.brushSize * 0.9), 2200);
     } else if (s.tool === 'heat') {
       sim.grid.applyThermalBrush(x, y, s.brushSize + 2, 240);
     } else if (s.tool === 'cool') {
@@ -346,6 +445,24 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch' && touchPtsRef.current.has(e.pointerId)) {
+      touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPtsRef.current.size === 2 && pinchRef.current) {
+        const pts = [...touchPtsRef.current.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const nz = Math.max(1, Math.min(6, pinchRef.current.zoom * (dist / pinchRef.current.dist)));
+        const dx = midX - pinchRef.current.midX;
+        const dy = midY - pinchRef.current.midY;
+        pinchRef.current.midX = midX;
+        pinchRef.current.midY = midY;
+        setZoom(nz);
+        setPan(clampPan(panRef.current.x + dx, panRef.current.y + dy, nz));
+        return;
+      }
+    }
+
     if (panDragRef.current.active) {
       const dx = e.clientX - panDragRef.current.startClientX;
       const dy = e.clientY - panDragRef.current.startClientY;
@@ -366,10 +483,12 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
 
     const s = stateRef.current;
     if (ptr.down) {
-      if (ptr.button === 2 || s.tool === 'erase') {
-        sim.grid.paintLine(prevX, prevY, x, y, s.brushSize, 0, s.brushShape, true);
+      if (s.tool === 'freeze') {
+        sim.grid.paintFreezeZone(x, y, s.brushSize, ptr.button !== 2, s.symmetry);
+      } else if (ptr.button === 2 || s.tool === 'erase') {
+        sim.grid.paintLine(prevX, prevY, x, y, s.brushSize, 0, s.brushShape, true, s.symmetry);
       } else if (s.tool === 'paint') {
-        sim.grid.paintLine(prevX, prevY, x, y, s.brushSize, s.selectedId, s.brushShape, s.replaceMode);
+        sim.grid.paintLine(prevX, prevY, x, y, s.brushSize, s.selectedId, s.brushShape, s.replaceMode, s.symmetry);
       } else if (s.tool === 'line' && ptr.lineStartX >= 0) {
         setLinePreview({ x0: ptr.lineStartX, y0: ptr.lineStartY, x1: x, y1: y });
       }
@@ -377,6 +496,11 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPtsRef.current.delete(e.pointerId);
+      if (touchPtsRef.current.size < 2) pinchRef.current = null;
+    }
+
     if (panDragRef.current.active) {
       panDragRef.current.active = false;
       return;
@@ -393,7 +517,8 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
         s.brushSize,
         s.selectedId,
         s.brushShape,
-        s.replaceMode
+        s.replaceMode,
+        s.symmetry
       );
       setLinePreview(null);
     }
@@ -416,12 +541,20 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
           id="terra-crucible-canvas"
           ref={canvasRef}
           className={`tc-sim-canvas ${tool === 'pan' ? 'cursor-grab' : ''}`}
-          style={{ width: cssSize.w, height: cssSize.h }}
+          style={{ width: cssSize.w, height: cssSize.h, touchAction: 'none' }}
           onContextMenu={(e) => e.preventDefault()}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+        />
+
+        <canvas
+          ref={overlayCanvasRef}
+          width={WORLD_WIDTH}
+          height={WORLD_HEIGHT}
+          className="tc-overlay-canvas"
+          style={{ width: cssSize.w, height: cssSize.h }}
         />
 
         {linePreview && (
@@ -457,6 +590,16 @@ export const SandboxViewport: React.FC<SandboxViewportProps> = ({
           </div>
         )}
       </div>
+
+      <MinimapRadar
+        sim={sim}
+        zoom={zoom}
+        pan={pan}
+        cssSize={cssSize}
+        sectorCoord={sectorCoord}
+        onSwitchSector={onSwitchSector}
+        onPanChange={(nx, ny) => setPan(clampPan(nx, ny, zoomRef.current))}
+      />
 
       <div className="tc-zoom-controls" id="zoom-controls">
         <button

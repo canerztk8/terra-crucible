@@ -1,4 +1,5 @@
 import { WORLD_HEIGHT, WORLD_WIDTH, WorldGrid } from './WorldGrid';
+import { sharedWasmAccelerator } from '../wasm/WasmAccelerator';
 
 export const PRESSURE_SCALE = 4;
 export const PRESSURE_W = WORLD_WIDTH / PRESSURE_SCALE;  // 128
@@ -16,6 +17,10 @@ export class PressureField {
   public pressure = new Float32Array(PRESSURE_CELLS);
   public div = new Float32Array(PRESSURE_CELLS);
   public solid = new Uint8Array(PRESSURE_CELLS);
+  private curl = new Float32Array(PRESSURE_CELLS);
+  public shock = new Float32Array(PRESSURE_CELLS);
+  private shockPrev = new Float32Array(PRESSURE_CELLS);
+  private shockNext = new Float32Array(PRESSURE_CELLS);
 
   public clear(): void {
     this.vx.fill(0);
@@ -25,6 +30,10 @@ export class PressureField {
     this.pressure.fill(0);
     this.div.fill(0);
     this.solid.fill(0);
+    this.curl.fill(0);
+    this.shock.fill(0);
+    this.shockPrev.fill(0);
+    this.shockNext.fill(0);
   }
 
   public addImpulse(
@@ -120,17 +129,28 @@ export class PressureField {
       }
     }
 
-    for (let iter = 0; iter < 4; iter++) {
-      for (let y = 1; y < PRESSURE_H - 1; y++) {
-        for (let x = 1; x < PRESSURE_W - 1; x++) {
-          const i = y * PRESSURE_W + x;
-          if (this.solid[i]) continue;
-          const pSum =
-            this.pressure[i - 1] +
-            this.pressure[i + 1] +
-            this.pressure[i - PRESSURE_W] +
-            this.pressure[i + PRESSURE_W];
-          this.pressure[i] = (this.div[i] + pSum) * 0.25 * 0.992;
+    if (
+      !sharedWasmAccelerator.runPressureJacobi(
+        this.pressure,
+        this.div,
+        this.solid,
+        PRESSURE_W,
+        PRESSURE_H,
+        4
+      )
+    ) {
+      for (let iter = 0; iter < 4; iter++) {
+        for (let y = 1; y < PRESSURE_H - 1; y++) {
+          for (let x = 1; x < PRESSURE_W - 1; x++) {
+            const i = y * PRESSURE_W + x;
+            if (this.solid[i]) continue;
+            const pSum =
+              this.pressure[i - 1] +
+              this.pressure[i + 1] +
+              this.pressure[i - PRESSURE_W] +
+              this.pressure[i + PRESSURE_W];
+            this.pressure[i] = (this.div[i] + pSum) * 0.25 * 0.992;
+          }
         }
       }
     }
@@ -183,5 +203,91 @@ export class PressureField {
     const tmpY = this.vy;
     this.vy = this.vyTmp;
     this.vyTmp = tmpY;
+
+    // 5. Vorticity Confinement (#6) to preserve swirling turbulent eddies
+    for (let y = 1; y < PRESSURE_H - 1; y++) {
+      for (let x = 1; x < PRESSURE_W - 1; x++) {
+        const i = y * PRESSURE_W + x;
+        if (this.solid[i]) {
+          this.curl[i] = 0;
+          continue;
+        }
+        const dvydx = 0.5 * (this.vy[i + 1] - this.vy[i - 1]);
+        const dvxdy = 0.5 * (this.vx[i + PRESSURE_W] - this.vx[i - PRESSURE_W]);
+        this.curl[i] = dvydx - dvxdy;
+      }
+    }
+    const vortStrength = 0.28;
+    for (let y = 2; y < PRESSURE_H - 2; y++) {
+      for (let x = 2; x < PRESSURE_W - 2; x++) {
+        const i = y * PRESSURE_W + x;
+        if (this.solid[i]) continue;
+        const etaX = 0.5 * (Math.abs(this.curl[i + 1]) - Math.abs(this.curl[i - 1]));
+        const etaY = 0.5 * (Math.abs(this.curl[i + PRESSURE_W]) - Math.abs(this.curl[i - PRESSURE_W]));
+        const len = Math.hypot(etaX, etaY);
+        if (len > 1e-4) {
+          const nx = etaX / len;
+          const ny = etaY / len;
+          const w = this.curl[i];
+          this.vx[i] = Math.max(-18, Math.min(18, this.vx[i] + ny * w * vortStrength));
+          this.vy[i] = Math.max(-18, Math.min(18, this.vy[i] - nx * w * vortStrength));
+        }
+      }
+    }
+
+    // 6. Damped 2D Acoustic Shockwave Solver (#5) reflecting off solid walls
+    for (let y = 1; y < PRESSURE_H - 1; y++) {
+      for (let x = 1; x < PRESSURE_W - 1; x++) {
+        const i = y * PRESSURE_W + x;
+        if (this.solid[i]) {
+          this.shockNext[i] = 0;
+          continue;
+        }
+        const cur = this.shock[i];
+        const sL = this.solid[i - 1] ? cur : this.shock[i - 1];
+        const sR = this.solid[i + 1] ? cur : this.shock[i + 1];
+        const sU = this.solid[i - PRESSURE_W] ? cur : this.shock[i - PRESSURE_W];
+        const sD = this.solid[i + PRESSURE_W] ? cur : this.shock[i + PRESSURE_W];
+        const nextVal = (0.25 * (sL + sR + sU + sD) + cur - this.shockPrev[i]) * 0.92;
+        this.shockNext[i] = Math.max(-256, Math.min(256, nextVal));
+      }
+    }
+    const prevRef = this.shockPrev;
+    this.shockPrev = this.shock;
+    this.shock = this.shockNext;
+    this.shockNext = prevRef;
+  }
+
+  public addShockwave(simX: number, simY: number, radiusSim: number, amplitude: number): void {
+    const gx = Math.round(simX / PRESSURE_SCALE);
+    const gy = Math.round(simY / PRESSURE_SCALE);
+    const gr = Math.max(1, Math.ceil(radiusSim / PRESSURE_SCALE));
+    const rSq = gr * gr;
+    for (let dy = -gr; dy <= gr; dy++) {
+      const y = gy + dy;
+      if (y < 1 || y >= PRESSURE_H - 1) continue;
+      for (let dx = -gr; dx <= gr; dx++) {
+        const x = gx + dx;
+        if (x < 1 || x >= PRESSURE_W - 1) continue;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > rSq) continue;
+        const i = y * PRESSURE_W + x;
+        if (this.solid[i]) continue;
+        const falloff = 1 - Math.sqrt(dSq) / (gr + 0.5);
+        this.shock[i] = Math.max(-256, Math.min(256, this.shock[i] + amplitude * falloff));
+      }
+    }
+  }
+
+  public sampleShockAt(simX: number, simY: number): number {
+    const gx = Math.max(0, Math.min(PRESSURE_W - 1, Math.round(simX / PRESSURE_SCALE)));
+    const gy = Math.max(0, Math.min(PRESSURE_H - 1, Math.round(simY / PRESSURE_SCALE)));
+    return Math.abs(this.shock[gy * PRESSURE_W + gx]);
+  }
+
+  public samplePressureAt(simX: number, simY: number): number {
+    const gx = Math.max(0, Math.min(PRESSURE_W - 1, Math.round(simX / PRESSURE_SCALE)));
+    const gy = Math.max(0, Math.min(PRESSURE_H - 1, Math.round(simY / PRESSURE_SCALE)));
+    return this.pressure[gy * PRESSURE_W + gx];
   }
 }
