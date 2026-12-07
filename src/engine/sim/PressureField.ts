@@ -106,6 +106,10 @@ export class PressureField {
           if (avgT > 110) {
             // Hot air thermal buoyancy rises (-Y)
             this.vy[gIdx] -= Math.min(0.6, (avgT - 110) * 0.00035);
+            // Rapid thermal gas expansion in flames/explosions generates real overpressure
+            if (avgT > 260) {
+              this.pressure[gIdx] = Math.min(256, this.pressure[gIdx] + Math.min(2.8, (avgT - 260) * 0.0014));
+            }
           } else if (avgT < -20) {
             this.vy[gIdx] += Math.min(0.3, (-20 - avgT) * 0.0005);
           }
@@ -116,12 +120,20 @@ export class PressureField {
       }
     }
 
-    // 2. Compute divergence & relax pressure (4-iteration Gauss-Seidel)
+    // 2. Compute divergence & apply Neumann reflective boundary on solid walls (∂p/∂n = 0)
+    // so enclosed caves trap & reflect pressure instead of leaking it into rock walls!
     for (let y = 1; y < PRESSURE_H - 1; y++) {
       for (let x = 1; x < PRESSURE_W - 1; x++) {
         const i = y * PRESSURE_W + x;
         if (this.solid[i]) {
           this.div[i] = 0;
+          let sumP = 0;
+          let cnt = 0;
+          if (!this.solid[i - 1]) { sumP += this.pressure[i - 1]; cnt++; }
+          if (!this.solid[i + 1]) { sumP += this.pressure[i + 1]; cnt++; }
+          if (!this.solid[i - PRESSURE_W]) { sumP += this.pressure[i - PRESSURE_W]; cnt++; }
+          if (!this.solid[i + PRESSURE_W]) { sumP += this.pressure[i + PRESSURE_W]; cnt++; }
+          this.pressure[i] = cnt > 0 ? sumP / cnt : 0;
           continue;
         }
         this.div[i] =
@@ -144,24 +156,29 @@ export class PressureField {
           for (let x = 1; x < PRESSURE_W - 1; x++) {
             const i = y * PRESSURE_W + x;
             if (this.solid[i]) continue;
-            const pSum =
-              this.pressure[i - 1] +
-              this.pressure[i + 1] +
-              this.pressure[i - PRESSURE_W] +
-              this.pressure[i + PRESSURE_W];
-            this.pressure[i] = (this.div[i] + pSum) * 0.25 * 0.992;
+            const pSelf = this.pressure[i];
+            const pL = this.solid[i - 1] ? pSelf : this.pressure[i - 1];
+            const pR = this.solid[i + 1] ? pSelf : this.pressure[i + 1];
+            const pU = this.solid[i - PRESSURE_W] ? pSelf : this.pressure[i - PRESSURE_W];
+            const pD = this.solid[i + PRESSURE_W] ? pSelf : this.pressure[i + PRESSURE_W];
+            this.pressure[i] = (this.div[i] + pL + pR + pU + pD) * 0.25 * 0.994;
           }
         }
       }
     }
 
-    // 3. Apply pressure gradient to velocity
+    // 3. Apply pressure gradient to velocity (with Neumann wall boundary so walls don't suck air in)
     for (let y = 1; y < PRESSURE_H - 1; y++) {
       for (let x = 1; x < PRESSURE_W - 1; x++) {
         const i = y * PRESSURE_W + x;
         if (this.solid[i]) continue;
-        this.vx[i] -= 0.5 * (this.pressure[i + 1] - this.pressure[i - 1]);
-        this.vy[i] -= 0.5 * (this.pressure[i + PRESSURE_W] - this.pressure[i - PRESSURE_W]);
+        const pSelf = this.pressure[i];
+        const pL = this.solid[i - 1] ? pSelf : this.pressure[i - 1];
+        const pR = this.solid[i + 1] ? pSelf : this.pressure[i + 1];
+        const pU = this.solid[i - PRESSURE_W] ? pSelf : this.pressure[i - PRESSURE_W];
+        const pD = this.solid[i + PRESSURE_W] ? pSelf : this.pressure[i + PRESSURE_W];
+        this.vx[i] -= 0.5 * (pR - pL);
+        this.vy[i] -= 0.5 * (pD - pU);
       }
     }
 
@@ -192,8 +209,8 @@ export class PressureField {
           (this.vy[i00] * (1 - tx) + this.vy[i10] * tx) * (1 - ty) +
           (this.vy[i01] * (1 - tx) + this.vy[i11] * tx) * ty;
 
-        this.vxTmp[i] = Math.max(-18, Math.min(18, nvx * 0.965));
-        this.vyTmp[i] = Math.max(-18, Math.min(18, nvy * 0.965));
+        this.vxTmp[i] = Math.max(-24, Math.min(24, nvx * 0.968));
+        this.vyTmp[i] = Math.max(-24, Math.min(24, nvy * 0.968));
       }
     }
 
@@ -229,8 +246,8 @@ export class PressureField {
           const nx = etaX / len;
           const ny = etaY / len;
           const w = this.curl[i];
-          this.vx[i] = Math.max(-18, Math.min(18, this.vx[i] + ny * w * vortStrength));
-          this.vy[i] = Math.max(-18, Math.min(18, this.vy[i] - nx * w * vortStrength));
+          this.vx[i] = Math.max(-24, Math.min(24, this.vx[i] + ny * w * vortStrength));
+          this.vy[i] = Math.max(-24, Math.min(24, this.vy[i] - nx * w * vortStrength));
         }
       }
     }
@@ -248,7 +265,7 @@ export class PressureField {
         const sR = this.solid[i + 1] ? cur : this.shock[i + 1];
         const sU = this.solid[i - PRESSURE_W] ? cur : this.shock[i - PRESSURE_W];
         const sD = this.solid[i + PRESSURE_W] ? cur : this.shock[i + PRESSURE_W];
-        const nextVal = (0.25 * (sL + sR + sU + sD) + cur - this.shockPrev[i]) * 0.92;
+        const nextVal = (0.25 * (sL + sR + sU + sD) + cur - this.shockPrev[i]) * 0.935;
         this.shockNext[i] = Math.max(-256, Math.min(256, nextVal));
       }
     }
@@ -256,6 +273,24 @@ export class PressureField {
     this.shockPrev = this.shock;
     this.shock = this.shockNext;
     this.shockNext = prevRef;
+
+    // 7. Wake sleeping WorldGrid cells wherever strong blast wind, overpressure, or shockwave travels
+    for (let y = 1; y < PRESSURE_H - 1; y++) {
+      const sy = y * PRESSURE_SCALE + 2;
+      for (let x = 1; x < PRESSURE_W - 1; x++) {
+        const i = y * PRESSURE_W + x;
+        if (
+          Math.abs(this.pressure[i]) > 4.0 ||
+          Math.abs(this.shock[i]) > 3.0 ||
+          Math.abs(this.vx[i]) + Math.abs(this.vy[i]) > 2.4
+        ) {
+          const sx = x * PRESSURE_SCALE + 2;
+          grid.markDirty(sx, sy);
+          grid.markDirty(sx - 2, sy - 2);
+          grid.markDirty(sx + 2, sy + 2);
+        }
+      }
+    }
   }
 
   public addShockwave(simX: number, simY: number, radiusSim: number, amplitude: number): void {
@@ -279,15 +314,58 @@ export class PressureField {
     }
   }
 
+  /** Measures how enclosed (0 = open air, 1 = sealed cave/chamber) a region is by solid walls. */
+  public measureConfinement(simX: number, simY: number, radiusSim = 24): number {
+    const gx = Math.max(1, Math.min(PRESSURE_W - 2, Math.round(simX / PRESSURE_SCALE)));
+    const gy = Math.max(1, Math.min(PRESSURE_H - 2, Math.round(simY / PRESSURE_SCALE)));
+    const r = Math.max(2, Math.ceil(radiusSim / PRESSURE_SCALE));
+    let raysHit = 0;
+    const dirs: Array<[number, number]> = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+      [1, 1], [-1, 1], [1, -1], [-1, -1],
+    ];
+    for (const [dx, dy] of dirs) {
+      for (let s = 1; s <= r; s++) {
+        const x = gx + dx * s;
+        const y = gy + dy * s;
+        if (x <= 0 || x >= PRESSURE_W - 1 || y <= 0 || y >= PRESSURE_H - 1) {
+          raysHit++;
+          break;
+        }
+        if (this.solid[y * PRESSURE_W + x]) {
+          raysHit++;
+          break;
+        }
+      }
+    }
+    return raysHit / dirs.length;
+  }
+
   public sampleShockAt(simX: number, simY: number): number {
     const gx = Math.max(0, Math.min(PRESSURE_W - 1, Math.round(simX / PRESSURE_SCALE)));
     const gy = Math.max(0, Math.min(PRESSURE_H - 1, Math.round(simY / PRESSURE_SCALE)));
-    return Math.abs(this.shock[gy * PRESSURE_W + gx]);
+    const idx = gy * PRESSURE_W + gx;
+    if (!this.solid[idx]) return Math.abs(this.shock[idx]);
+    // Solid wall surface feels the peak shockwave pressing against any open adjacent face
+    let peak = 0;
+    if (gx > 0 && !this.solid[idx - 1]) peak = Math.max(peak, Math.abs(this.shock[idx - 1]));
+    if (gx < PRESSURE_W - 1 && !this.solid[idx + 1]) peak = Math.max(peak, Math.abs(this.shock[idx + 1]));
+    if (gy > 0 && !this.solid[idx - PRESSURE_W]) peak = Math.max(peak, Math.abs(this.shock[idx - PRESSURE_W]));
+    if (gy < PRESSURE_H - 1 && !this.solid[idx + PRESSURE_W]) peak = Math.max(peak, Math.abs(this.shock[idx + PRESSURE_W]));
+    return peak;
   }
 
   public samplePressureAt(simX: number, simY: number): number {
     const gx = Math.max(0, Math.min(PRESSURE_W - 1, Math.round(simX / PRESSURE_SCALE)));
     const gy = Math.max(0, Math.min(PRESSURE_H - 1, Math.round(simY / PRESSURE_SCALE)));
-    return this.pressure[gy * PRESSURE_W + gx];
+    const idx = gy * PRESSURE_W + gx;
+    if (!this.solid[idx]) return this.pressure[idx];
+    // Solid wall surface feels the peak cavity pressure pressing against any open adjacent face
+    let peak = this.pressure[idx];
+    if (gx > 0 && !this.solid[idx - 1] && Math.abs(this.pressure[idx - 1]) > Math.abs(peak)) peak = this.pressure[idx - 1];
+    if (gx < PRESSURE_W - 1 && !this.solid[idx + 1] && Math.abs(this.pressure[idx + 1]) > Math.abs(peak)) peak = this.pressure[idx + 1];
+    if (gy > 0 && !this.solid[idx - PRESSURE_W] && Math.abs(this.pressure[idx - PRESSURE_W]) > Math.abs(peak)) peak = this.pressure[idx - PRESSURE_W];
+    if (gy < PRESSURE_H - 1 && !this.solid[idx + PRESSURE_W] && Math.abs(this.pressure[idx + PRESSURE_W]) > Math.abs(peak)) peak = this.pressure[idx + PRESSURE_W];
+    return peak;
   }
 }

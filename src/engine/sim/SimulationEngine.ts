@@ -32,7 +32,7 @@ export class SimulationEngine {
   private readonly plasmaId: number;
   private readonly steamId: number;
   private readonly arcSparkId: number;
-  private readonly stoneId: number;
+  private readonly gravelId: number;
   private readonly ashId: number;
   private readonly magmaId: number;
   private readonly waterId: number;
@@ -61,7 +61,7 @@ export class SimulationEngine {
     this.plasmaId = registry.getId('plasma');
     this.steamId = registry.getId('steam');
     this.arcSparkId = registry.getId('arc_spark');
-    this.stoneId = registry.getId('stone');
+    this.gravelId = registry.getId('gravel');
     this.ashId = registry.getId('ash');
     this.magmaId = registry.getId('magma');
     this.waterId = registry.getId('water');
@@ -87,13 +87,19 @@ export class SimulationEngine {
   }
 
   public detonate(cx: number, cy: number, power: number, heat = 1800): void {
-    const radius = Math.max(3, Math.round(power * 2.1));
-    const rSq = radius * radius;
     const reg = this.registry;
+    // Confined cave/chamber amplification: trapped gas expands with 2x-3x peak overpressure & shockwave!
+    const baseRadius = Math.max(4, Math.round(power * 2.2));
+    const confinement = this.pressure.measureConfinement(cx, cy, Math.max(24, baseRadius * 2.6));
+    const effPower = power * (1 + confinement * 0.75);
+    const radius = Math.max(4, Math.round(effPower * 2.2));
+    const rSq = radius * radius;
 
-    this.pressure.addImpulse(cx, cy, radius * 2.2, power * 18, 0, 0);
-    this.pressure.addShockwave(cx, cy, radius * 2.5, power * 11);
-    this.sound.playExplosion(power);
+    this.pressure.addImpulse(cx, cy, radius * 2.8, effPower * 24 * (1 + confinement * 1.4), 0, 0);
+    this.pressure.addShockwave(cx, cy, radius * 3.0, effPower * 15 * (1 + confinement * 1.3));
+    this.sound.playExplosion(effPower);
+
+    let extraFuelPressure = 0;
 
     for (let dy = -radius; dy <= radius; dy++) {
       const y = Math.round(cy + dy);
@@ -111,41 +117,64 @@ export class SimulationEngine {
         const normDist = dist / radius;
         const mat = this.grid.matId[idx];
         const blastRes = reg.blastRes[mat];
+        const exp = reg.explosivePower[mat];
+
+        // Chain-detonate neighboring explosives (methane, hydrogen, propane, gunpowder, TNT, C4)
+        // BEFORE destroying them so explosions propagate across an entire filled cave!
+        if (exp > 0 && dSq > 0) {
+          if (normDist >= 0.58) {
+            // Superheat the outer rim of the fuel pocket so the detonation front races outward next tick
+            const targetT = Math.max(reg.explosiveTemp[mat] + 280, heat * 0.85);
+            this.grid.temp[idx] = Math.min(4000, Math.max(this.grid.temp[idx], targetT));
+            this.grid.markDirty(x, y);
+            continue;
+          } else {
+            extraFuelPressure += exp * 0.85;
+          }
+        }
 
         // Indestructible / high-blast-resistance barrier survives outer shockwave
-        const localPower = power * (1 - normDist * 0.72);
+        const localPower = effPower * (1 - normDist * 0.68);
         if (mat !== 0 && blastRes >= 9.9) {
           this.grid.temp[idx] = Math.min(4000, this.grid.temp[idx] + heat * 0.25);
           continue;
         }
 
-        if (mat === 0 || localPower > blastRes * 0.95) {
+        if (mat === 0 || localPower > blastRes * 0.92) {
           const rnd = this.grid.fastRand();
+          const len = dist || 1;
           if (normDist < 0.35) {
             this.grid.setCell(x, y, rnd < 0.45 ? this.plasmaId : this.fireId, heat);
           } else if (normDist < 0.78) {
             this.grid.setCell(x, y, rnd < 0.5 ? this.fireId : rnd < 0.8 ? this.smokeId : 0, heat * 0.65);
-          } else if (mat !== 0 && reg.stateCode[mat] === 0 && rnd < 0.25) {
-            // Shatter rock/sandstone/wood edge into flying powder debris
-            const debrisMat = reg.get(mat).tags.includes('rock') ? this.stoneId : this.ashId;
-            this.grid.setCell(x, y, debrisMat, heat * 0.3);
-            const len = dist || 1;
-            this.grid.vx[idx] = (dx / len) * power * 0.8;
-            this.grid.vy[idx] = (dy / len) * power * 0.8 - 1.5;
-          } else if (rnd < 0.7) {
+          } else if (mat !== 0 && reg.stateCode[mat] === 0 && rnd < 0.35) {
+            // Shatter rock/brick/wood edge into flying powder debris (gravel/ash, never floating solid stone!)
+            const debrisMat = reg.get(mat).tags.includes('rock') ? this.gravelId : this.ashId;
+            this.grid.setCell(x, y, debrisMat, heat * 0.35);
+            this.grid.vx[idx] = (dx / len) * effPower * 1.1;
+            this.grid.vy[idx] = (dy / len) * effPower * 1.1 - 1.6;
+          } else if (rnd < 0.72) {
             this.grid.setCell(x, y, 0, heat * 0.35);
           }
           this.grid.markDirty(x, y);
         } else {
-          // Chain-detonate neighboring explosives!
-          const exp = reg.explosivePower[mat];
-          this.grid.temp[idx] += heat * (1 - normDist) * 0.75;
-          if (exp > 0 && normDist < 0.85) {
-            this.grid.setCell(x, y, this.plasmaId, 2600);
+          // Shock-heat surviving outer walls & kick loose nearby particles
+          this.grid.temp[idx] = Math.min(4000, this.grid.temp[idx] + heat * (1 - normDist) * 0.75);
+          if (reg.stateCode[mat] >= 1) {
+            const len = dist || 1;
+            this.grid.vx[idx] += (dx / len) * effPower * 0.75;
+            this.grid.vy[idx] += (dy / len) * effPower * 0.75 - 0.8;
           }
           this.grid.markDirty(x, y);
         }
       }
+    }
+
+    // Secondary pressure & shockwave surge from consumed explosive fuel in the core
+    if (extraFuelPressure > 1) {
+      const bonus = Math.min(180, extraFuelPressure * (1 + confinement * 1.6));
+      this.pressure.addImpulse(cx, cy, radius * 3.4, bonus, 0, 0);
+      this.pressure.addShockwave(cx, cy, radius * 3.6, bonus * 0.65);
     }
   }
 
@@ -537,11 +566,11 @@ export class SimulationEngine {
             const selfDensity = reg.density[m];
 
             if (state === 1) {
-              // POWDER: ballistic velocity or gravity fall + angle-of-repose slide
+              // POWDER: blast-wind impulse + gravity fall + angle-of-repose slide
               const [wx, wy] = this.pressure.sampleWindAt(x, y);
-              if (Math.abs(wx) > 2.2 || wy < -2.2) {
-                g.vx[idx] += wx * 0.15;
-                g.vy[idx] += wy * 0.15;
+              if (Math.abs(wx) > 1.35 || Math.abs(wy) > 1.35) {
+                g.vx[idx] = Math.max(-8, Math.min(8, g.vx[idx] + wx * 0.32));
+                g.vy[idx] = Math.max(-8, Math.min(8, g.vy[idx] + wy * 0.32));
               }
 
               // Downward move (or sink through lower-density liquids/gases)
@@ -574,8 +603,14 @@ export class SimulationEngine {
                 }
               }
             } else if (state === 2) {
-              // LIQUID: gravity, buoyancy (sinks under lighter liquids/gases AND buoyant light powders),
+              // LIQUID: blast-wind splash coupling, gravity, buoyancy (sinks under lighter liquids/gases AND buoyant light powders),
               // and bidirectional hydrostatic leveling with persistent flow momentum (prevents water mountains!)
+              const [wx, wy] = this.pressure.sampleWindAt(x, y);
+              if (Math.abs(wx) > 1.6 || Math.abs(wy) > 1.6) {
+                g.vx[idx] = Math.max(-8, Math.min(8, g.vx[idx] + wx * 0.36));
+                g.vy[idx] = Math.max(-8, Math.min(8, g.vy[idx] + wy * 0.36));
+                g.markDirty(x, y);
+              }
               if (g.fastRand() < reg.viscosity[m] * 0.65) {
                 g.markDirty(x, y);
                 continue;
@@ -715,9 +750,20 @@ export class SimulationEngine {
       }
     }
 
-    // 5. Execute deferred explosions cleanly outside row scan
+    // 5. Execute deferred explosions cleanly outside row scan (spatially deduplicated for smooth 60 FPS cave chain-blasts)
+    const executed: Array<[number, number]> = [];
     for (const [ex, ey, ep, eh] of pendingExplosions) {
+      let tooClose = false;
+      for (const [px, py] of executed) {
+        if (Math.abs(ex - px) <= 4 && Math.abs(ey - py) <= 4) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+      executed.push([ex, ey]);
       this.detonate(ex, ey, ep, eh);
+      if (executed.length >= 24) break;
     }
 
     // 6. Optical Laser / Solar Lens Ray-Tracing & End-of-Step Telemetry/Foley

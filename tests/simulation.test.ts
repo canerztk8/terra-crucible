@@ -122,9 +122,9 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
       sim.grid.setCellByKey(x, 119, 'hcl');
     }
 
-    // 3. Sodium + water -> exothermic spike + hydrogen/fire
-    for (let x = 236; x <= 244; x++) sim.grid.setCellByKey(x, 121, 'stone');
-    for (let x = 237; x <= 243; x++) {
+    // 3. Sodium + water -> exothermic spike + hydrogen/fire (spaced away from HCl beaker so blast wave doesn't blow it apart)
+    for (let x = 280; x <= 288; x++) sim.grid.setCellByKey(x, 121, 'stone');
+    for (let x = 281; x <= 287; x++) {
       sim.grid.setCellByKey(x, 120, 'water');
       sim.grid.setCellByKey(x, 119, 'sodium');
     }
@@ -153,7 +153,7 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
     // Sodium + water must heat surrounding area significantly
     let maxNaTemp = 20;
     for (let y = 105; y <= 121; y++) {
-      for (let x = 235; x <= 245; x++) {
+      for (let x = 279; x <= 289; x++) {
         maxNaTemp = Math.max(maxNaTemp, sim.grid.temp[y * WORLD_WIDTH + x]);
       }
     }
@@ -802,5 +802,80 @@ describe('Terra Crucible Simulation & Physics Suite', () => {
     expect(grassCount).toBeLessThanOrEqual(4); // never turns the pool into grass!
     expect(sim.grid.matId[208 * WORLD_WIDTH + 200]).toBe(sim.registry.getId('seed')); // dry seed did not germinate
     expect(sim.grid.matId[209 * WORLD_WIDTH + 260]).toBe(dryLeafId); // overheated grass wilted
+  });
+
+  it('propagates confined methane chain detonation with real cave overpressure, tunnel blast wind, and wall breach', () => {
+    const sim = new SimulationEngine(new ElementRegistry());
+    const methaneId = sim.registry.getId('methane');
+    const brickId = sim.registry.getId('brick');
+
+    // Build an enclosed cave tunnel (x=180..310, y=200..240) with stone walls and a brick plug at x=300..303
+    for (let x = 180; x <= 310; x++) {
+      for (let t = 0; t < 4; t++) {
+        sim.grid.setCellByKey(x, 200 + t, 'stone');
+        sim.grid.setCellByKey(x, 236 + t, 'stone');
+      }
+    }
+    for (let y = 200; y <= 240; y++) {
+      for (let t = 0; t < 4; t++) {
+        sim.grid.setCellByKey(180 + t, y, 'stone');
+      }
+      for (let t = 0; t < 3; t++) {
+        sim.grid.setCell(300 + t, y, brickId);
+      }
+    }
+
+    // Fill cave chamber (x=186..256, y=206..234) with methane
+    let initialMethane = 0;
+    for (let y = 206; y <= 234; y++) {
+      for (let x = 186; x <= 256; x++) {
+        sim.grid.setCell(x, y, methaneId);
+        initialMethane++;
+      }
+    }
+
+    let initialBrick = 0;
+    for (let y = 204; y < 236; y++) {
+      for (let x = 300; x <= 302; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === brickId) initialBrick++;
+      }
+    }
+
+    // Ignite ONLY a tiny 3x3 spark at the far left end of the cave
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        sim.grid.setCellByKey(188 + dx, 220 + dy, 'fire', 1100);
+      }
+    }
+
+    let peakTunnelPressure = 0;
+    let peakTunnelWindX = 0;
+    for (let i = 0; i < 40; i++) {
+      sim.step();
+      const [wx, , p] = sim.pressure.sampleWindAt(282, 220);
+      if (Math.abs(p) > peakTunnelPressure) peakTunnelPressure = Math.abs(p);
+      if (wx > peakTunnelWindX) peakTunnelWindX = wx;
+    }
+
+    let remainingMethane = 0;
+    for (let y = 204; y < 236; y++) {
+      for (let x = 184; x <= 299; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === methaneId) remainingMethane++;
+      }
+    }
+    let remainingBrick = 0;
+    for (let y = 204; y < 236; y++) {
+      for (let x = 300; x <= 302; x++) {
+        if (sim.grid.matId[y * WORLD_WIDTH + x] === brickId) remainingBrick++;
+      }
+    }
+
+    // Entire methane pocket chain-detonated (not just one 8px spot!)
+    expect(remainingMethane).toBeLessThan(initialMethane * 0.25);
+    // High confined overpressure & outward blast wind raced down the cave tunnel
+    expect(peakTunnelPressure).toBeGreaterThan(20);
+    expect(peakTunnelWindX).toBeGreaterThan(2.0);
+    // Overpressure/shockwave fractured the distant brick wall plug
+    expect(remainingBrick).toBeLessThan(initialBrick);
   });
 });

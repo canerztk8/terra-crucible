@@ -338,23 +338,42 @@ export class PhysicsSystems {
     if (state === 2) this.activeFluidFlowCount++;
     if (m === this.ids.cloudVapor) this.cloudCount++;
 
-    // 1. Acoustic Shockwave Shatter on Brittle Materials (#5)
-    if (
-      m === this.ids.glass ||
-      m === this.ids.borosilicate ||
-      m === this.ids.ice ||
-      m === this.ids.fluorite ||
-      m === this.ids.quartz
-    ) {
+    // 1. Acoustic Shockwave & Cavity Overpressure Rupture on Solid Walls (#5, #7)
+    if (state === 0) {
       const sh = pressure.sampleShockAt(x, y);
-      const thresh = m === this.ids.borosilicate ? 16 : m === this.ids.quartz ? 13 : 8.5;
-      if (sh > thresh && grid.fastRand() < 0.45) {
-        const debris = m === this.ids.ice ? this.ids.snow : this.ids.sand;
-        grid.setCell(x, y, debris, grid.temp[idx]);
-        const [wx, wy] = pressure.sampleWindAt(x, y);
-        grid.vx[idx] = wx * 0.4 + (grid.fastRand() - 0.5) * 2.2;
-        grid.vy[idx] = wy * 0.4 - 1.2;
-        return true;
+      const localP = Math.abs(pressure.samplePressureAt(x, y));
+      const isBrittle =
+        m === this.ids.glass ||
+        m === this.ids.borosilicate ||
+        m === this.ids.ice ||
+        m === this.ids.fluorite ||
+        m === this.ids.quartz;
+
+      if (isBrittle) {
+        const thresh = m === this.ids.borosilicate ? 16 : m === this.ids.quartz ? 13 : 8.5;
+        if ((sh > thresh || localP > thresh * 2.2) && grid.fastRand() < 0.45) {
+          const debris = m === this.ids.ice ? this.ids.snow : this.ids.sand;
+          grid.setCell(x, y, debris, grid.temp[idx]);
+          const [wx, wy] = pressure.sampleWindAt(x, y);
+          grid.vx[idx] = wx * 0.5 + (grid.fastRand() - 0.5) * 2.4;
+          grid.vy[idx] = wy * 0.5 - 1.2;
+          return true;
+        }
+      } else {
+        const bRes = reg.blastRes[m];
+        // Confined cave overpressure or intense shockwave fractures weak rock/brick/wood walls
+        if (bRes > 0 && bRes < 7.5 && (localP > bRes * 9.5 || sh > bRes * 6.5)) {
+          if (grid.fastRand() < 0.28) {
+            const debris = reg.get(m).tags.includes('wood') || reg.get(m).tags.includes('organic')
+              ? this.ids.ash
+              : this.ids.sand;
+            grid.setCell(x, y, debris, grid.temp[idx] + 45);
+            const [wx, wy] = pressure.sampleWindAt(x, y);
+            grid.vx[idx] = wx * 0.55 + (grid.fastRand() - 0.5) * 2.8;
+            grid.vy[idx] = wy * 0.55 - 1.4;
+            return true;
+          }
+        }
       }
     }
 
